@@ -103,4 +103,72 @@ class CallerIdMatcherTest {
     assertEquals(CallerIdStatus.SETUP_REQUIRED, CallerIdPreferences.resolveStatus(enabled = true, roleHeld = false))
     assertEquals(CallerIdStatus.ACTIVE, CallerIdPreferences.resolveStatus(enabled = true, roleHeld = true))
   }
+
+  @Test
+  fun voipMatching_matchesPhoneOrUniqueNameAndParsesCallNotifications() {
+    val list = listOf(
+      officer,
+      PersonProfile(id = "2", name = "Vikram Mehta", phone = "9123456789", createdAtEpochMs = 2L, updatedAtEpochMs = 2L),
+      PersonProfile(id = "3", name = "Amit", createdAtEpochMs = 3L, updatedAtEpochMs = 3L),
+      PersonProfile(id = "4", name = "Amit", createdAtEpochMs = 4L, updatedAtEpochMs = 4L),
+    )
+
+    assertEquals("1", CallerIdMatcher.findUnambiguousVoipMatch("+91 98765 43210", list)?.id)
+    assertEquals("2", CallerIdMatcher.findUnambiguousVoipMatch("vikram  mehta", list)?.id)
+    assertNull(CallerIdMatcher.findUnambiguousVoipMatch("Amit", list))
+    assertNull(CallerIdMatcher.findUnambiguousVoipMatch("Unknown Caller", list))
+
+    assertEquals(
+      "+91 98765 43210",
+      VoipCallNotificationParser.extractCallerQuery(
+        packageName = "com.whatsapp",
+        category = android.app.Notification.CATEGORY_CALL,
+        flags = android.app.Notification.FLAG_ONGOING_EVENT,
+        title = "+91 98765 43210",
+        text = "Incoming voice call",
+        subText = null,
+      ),
+    )
+    assertEquals(
+      "Vikram Mehta",
+      VoipCallNotificationParser.extractCallerQuery(
+        packageName = "org.thoughtcrime.securesms",
+        category = android.app.Notification.CATEGORY_CALL,
+        flags = 0,
+        title = "Vikram Mehta",
+        text = "Incoming Signal call",
+        subText = null,
+      ),
+    )
+    assertNull(
+      VoipCallNotificationParser.extractCallerQuery(
+        packageName = "com.whatsapp",
+        category = android.app.Notification.CATEGORY_MESSAGE,
+        flags = 0,
+        title = "Vikram Mehta",
+        text = "Hey, are you free?",
+        subText = null,
+      ),
+    )
+    assertNull(
+      VoipCallNotificationParser.extractCallerQuery(
+        packageName = "com.whatsapp",
+        category = android.app.Notification.CATEGORY_CALL,
+        flags = 0,
+        title = "Vikram Mehta",
+        text = "Missed voice call",
+        subText = null,
+      ),
+    )
+    assertNull(
+      VoipCallNotificationParser.extractCallerQuery(
+        packageName = "com.whatsapp",
+        category = android.app.Notification.CATEGORY_CALL,
+        flags = android.app.Notification.FLAG_ONGOING_EVENT,
+        title = "Vikram Mehta",
+        text = "Calling…",
+        subText = null,
+      ),
+    )
+  }
 }

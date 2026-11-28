@@ -5,4 +5,5 @@
     <string name="widget_quick_capture_subtitle">Quick Capture</string>
     <string name="widget_quick_capture_action">+ Add person</string>
     <string name="widget_quick_capture_description">Open Add person directly to capture a new contact.</string>
+    <string name="voip_caller_id_service_label">Nexus VoIP Caller ID</string>
 </resources>

@@ -1,9 +1,11 @@
 package com.nexus.prm.callerid
 
 import android.app.role.RoleManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.provider.Settings
 
 enum class CallerIdStatus(val label: String) {
   OFF("Off"),
@@ -14,6 +16,7 @@ enum class CallerIdStatus(val label: String) {
 object CallerIdPreferences {
   private const val PREFS_NAME = "nexus_caller_id_prefs"
   private const val KEY_ENABLED = "caller_id_enabled"
+  private const val KEY_VOIP_ENABLED = "voip_caller_id_enabled"
 
   fun resolveStatus(enabled: Boolean, roleHeld: Boolean): CallerIdStatus = when {
     !enabled -> CallerIdStatus.OFF
@@ -31,6 +34,30 @@ object CallerIdPreferences {
       .putBoolean(KEY_ENABLED, enabled)
       .apply()
   }
+
+  fun isVoipEnabled(context: Context): Boolean =
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .getBoolean(KEY_VOIP_ENABLED, false)
+
+  fun setVoipEnabled(context: Context, enabled: Boolean) {
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .edit()
+      .putBoolean(KEY_VOIP_ENABLED, enabled)
+      .apply()
+  }
+
+  fun isNotificationListenerEnabled(context: Context): Boolean {
+    val enabledListeners = Settings.Secure.getString(
+      context.contentResolver,
+      "enabled_notification_listeners",
+    ).orEmpty()
+    if (enabledListeners.isBlank()) return false
+    val expected = ComponentName(context, NexusVoipNotificationListener::class.java).flattenToString()
+    return enabledListeners.split(':').any { it.equals(expected, ignoreCase = true) }
+  }
+
+  fun createNotificationListenerSettingsIntent(): Intent =
+    Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
 
   fun isRoleAvailable(context: Context): Boolean {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false

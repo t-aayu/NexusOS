@@ -53,6 +53,10 @@ internal fun CallerIdSettingsScreen(onBack: () -> Unit) {
   var callerIdRoleHeld by remember {
     mutableStateOf(Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || CallerIdPreferences.isRoleHeld(context))
   }
+  var voipEnabled by remember { mutableStateOf(CallerIdPreferences.isVoipEnabled(context)) }
+  var notificationListenerEnabled by remember {
+    mutableStateOf(CallerIdPreferences.isNotificationListenerEnabled(context))
+  }
   var hasContactsPermission by remember {
     mutableStateOf(
       ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED,
@@ -66,6 +70,8 @@ internal fun CallerIdSettingsScreen(onBack: () -> Unit) {
     callerIdRoleAvailable = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || CallerIdPreferences.isRoleAvailable(context)
     callerIdRoleHeld = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || CallerIdPreferences.isRoleHeld(context)
     callerIdEnabled = CallerIdPreferences.isEnabled(context)
+    voipEnabled = CallerIdPreferences.isVoipEnabled(context)
+    notificationListenerEnabled = CallerIdPreferences.isNotificationListenerEnabled(context)
     hasContactsPermission =
       ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
     hasOverlayPermission = AndroidSettings.canDrawOverlays(context)
@@ -105,6 +111,16 @@ internal fun CallerIdSettingsScreen(onBack: () -> Unit) {
     contract = ActivityResultContracts.StartActivityForResult(),
   ) {
     hasOverlayPermission = AndroidSettings.canDrawOverlays(context)
+  }
+
+  val notificationListenerLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.StartActivityForResult(),
+  ) {
+    refreshCallerIdState()
+    if (notificationListenerEnabled && voipEnabled) {
+      errorMessage = null
+      statusMessage = "VoIP Caller ID active."
+    }
   }
 
   SettingsPage(
@@ -239,5 +255,107 @@ internal fun CallerIdSettingsScreen(onBack: () -> Unit) {
         }
       }
   }
+
+    val voipStatus = CallerIdPreferences.resolveStatus(
+      enabled = voipEnabled,
+      roleHeld = notificationListenerEnabled,
+    )
+    Card(
+      modifier = Modifier.fillMaxWidth(),
+      shape = RoundedCornerShape(16.dp),
+      border = NexusFrostedStyle.borderStroke(MaterialTheme.colorScheme),
+      colors = NexusFrostedStyle.cardColors(),
+    ) {
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = "WhatsApp, Signal & VoIP calls",
+              style = MaterialTheme.typography.titleMedium,
+              fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+              text = "Show a Nexus caller card when incoming call notifications arrive from WhatsApp, WhatsApp Business, Signal, Telegram, or Meet.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+          Switch(
+            checked = voipEnabled,
+            onCheckedChange = { turnOn ->
+              CallerIdPreferences.setVoipEnabled(context, turnOn)
+              refreshCallerIdState()
+              if (!turnOn) {
+                statusMessage = "VoIP Caller ID turned off."
+              } else if (!CallerIdPreferences.isNotificationListenerEnabled(context)) {
+                notificationListenerLauncher.launch(
+                  CallerIdPreferences.createNotificationListenerSettingsIntent(),
+                )
+              } else {
+                statusMessage = "VoIP Caller ID active."
+              }
+            },
+          )
+        }
+
+        Text(
+          text = when (voipStatus) {
+            CallerIdStatus.ACTIVE -> "Status: Active — matching Nexus contacts appear on incoming VoIP call notifications."
+            CallerIdStatus.SETUP_REQUIRED -> "Status: Setup required — allow Notification access for Nexus VoIP Caller ID."
+            CallerIdStatus.OFF -> "Status: Off"
+          },
+          style = MaterialTheme.typography.bodySmall,
+          fontWeight = FontWeight.Medium,
+          color = when (voipStatus) {
+            CallerIdStatus.SETUP_REQUIRED -> MaterialTheme.colorScheme.error
+            CallerIdStatus.ACTIVE -> MaterialTheme.colorScheme.primary
+            CallerIdStatus.OFF -> MaterialTheme.colorScheme.onSurfaceVariant
+          },
+        )
+
+        Text(
+          text = "Matches the incoming notification's phone number or exact contact name against your Nexus directory.",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        if (voipStatus == CallerIdStatus.SETUP_REQUIRED) {
+          OutlinedButton(
+            onClick = {
+              notificationListenerLauncher.launch(
+                CallerIdPreferences.createNotificationListenerSettingsIntent(),
+              )
+            },
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Text("Grant Notification access")
+          }
+        }
+
+        if (voipStatus == CallerIdStatus.ACTIVE && !hasOverlayPermission) {
+          OutlinedButton(
+            onClick = {
+              val intent = Intent(
+                AndroidSettings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:${context.packageName}"),
+              )
+              overlayPermissionLauncher.launch(intent)
+            },
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Text("Allow floating card over call screen")
+          }
+        }
+      }
+    }
   }
 }

@@ -43,6 +43,32 @@ object CallerIdMatcher {
     return if (matches.size == 1) matches.single() else null
   }
 
+  fun findUnambiguousMatchByName(
+    callerName: String?,
+    profiles: List<PersonProfile>,
+  ): PersonProfile? {
+    val normalized = normalizeName(callerName) ?: return null
+    val matches = profiles.filter { profile ->
+      normalizeName(profile.name) == normalized
+    }
+    return if (matches.size == 1) matches.single() else null
+  }
+
+  fun findUnambiguousVoipMatch(
+    callerTitle: String?,
+    profiles: List<PersonProfile>,
+  ): PersonProfile? {
+    val trimmed = callerTitle?.trim().orEmpty()
+    if (trimmed.isEmpty()) return null
+    return findUnambiguousMatch(trimmed, profiles)
+      ?: findUnambiguousMatchByName(trimmed, profiles)
+  }
+
+  private fun normalizeName(raw: String?): String? {
+    val collapsed = raw?.trim()?.replace(Regex("\\s+"), " ")?.lowercase().orEmpty()
+    return collapsed.takeIf { it.isNotEmpty() }
+  }
+
   fun formatCallerSubtitle(profile: PersonProfile): String {
     val service = profile.service.trim()
     val serviceBatch = profile.serviceBatch.trim().takeIf { it.isNotEmpty() }?.let { raw ->
