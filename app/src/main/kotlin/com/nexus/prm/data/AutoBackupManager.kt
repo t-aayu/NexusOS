@@ -12,8 +12,10 @@ import androidx.work.WorkerParameters
 import com.nexus.prm.NexusApp
 import java.io.File
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -375,8 +377,16 @@ class AutoBackupManager(
   private fun syncWorkManager(enabled: Boolean) {
     val wm = WorkManager.getInstance(context)
     if (enabled) {
-      val request = PeriodicWorkRequestBuilder<AutoBackupWorker>(1, TimeUnit.DAYS).build()
-      wm.enqueueUniquePeriodicWork(WORK_NAME, ExistingPeriodicWorkPolicy.KEEP, request)
+      val initialDelayMs = computeDailyWindowInitialDelayMs(System.currentTimeMillis())
+      val request = PeriodicWorkRequestBuilder<AutoBackupWorker>(
+        repeatInterval = 24,
+        repeatIntervalTimeUnit = TimeUnit.HOURS,
+        flexTimeInterval = 2,
+        flexTimeIntervalUnit = TimeUnit.HOURS,
+      )
+        .setInitialDelay(initialDelayMs, TimeUnit.MILLISECONDS)
+        .build()
+      wm.enqueueUniquePeriodicWork(WORK_NAME, ExistingPeriodicWorkPolicy.UPDATE, request)
     } else {
       wm.cancelUniqueWork(WORK_NAME)
     }
@@ -385,6 +395,24 @@ class AutoBackupManager(
   companion object {
     private const val WORK_NAME = "nexus_daily_auto_backup"
   }
+}
+
+internal fun computeDailyWindowInitialDelayMs(
+  nowMillis: Long,
+  timeZone: TimeZone = TimeZone.getDefault(),
+  windowEndHour: Int = 4,
+): Long {
+  val target = Calendar.getInstance(timeZone).apply {
+    timeInMillis = nowMillis
+    set(Calendar.HOUR_OF_DAY, windowEndHour)
+    set(Calendar.MINUTE, 0)
+    set(Calendar.SECOND, 0)
+    set(Calendar.MILLISECOND, 0)
+    if (timeInMillis <= nowMillis) {
+      add(Calendar.DAY_OF_YEAR, 1)
+    }
+  }
+  return (target.timeInMillis - nowMillis).coerceAtLeast(0L)
 }
 
 class AutoBackupWorker(

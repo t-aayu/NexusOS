@@ -383,7 +383,7 @@ internal fun BackupSettingsScreen(
             fontWeight = FontWeight.SemiBold,
           )
           Text(
-            text = "Keeps the latest 7 verified automatic backups.",
+            text = "Runs daily between 2:00 AM and 4:00 AM. Keeps the latest 7 verified automatic backups.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )

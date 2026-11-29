@@ -356,4 +356,26 @@ class Phase3VerificationTest {
     assertTrue(withNotes.contains("where_we_met"))
     assertTrue(withNotes.contains("\"Line 1\n\"\"Mess, Hall A\"\"\""))
   }
+
+  @Test
+  fun P3_07_dailyBackupWindow_targetsNextFourAmForTwoToFourAmFlex() {
+    val tz = java.util.TimeZone.getTimeZone("Asia/Kolkata")
+    val beforeWindowEnd = java.util.Calendar.getInstance(tz).apply {
+      set(2026, java.util.Calendar.NOVEMBER, 29, 1, 30, 0)
+      set(java.util.Calendar.MILLISECOND, 0)
+    }
+    assertEquals(
+      2L * 60L * 60L * 1000L + 30L * 60L * 1000L,
+      com.nexus.prm.data.computeDailyWindowInitialDelayMs(beforeWindowEnd.timeInMillis, tz),
+    )
+
+    val afterWindowEnd = java.util.Calendar.getInstance(tz).apply {
+      set(2026, java.util.Calendar.NOVEMBER, 29, 7, 56, 0)
+      set(java.util.Calendar.MILLISECOND, 0)
+    }
+    assertEquals(
+      20L * 60L * 60L * 1000L + 4L * 60L * 1000L,
+      com.nexus.prm.data.computeDailyWindowInitialDelayMs(afterWindowEnd.timeInMillis, tz),
+    )
+  }
 }
