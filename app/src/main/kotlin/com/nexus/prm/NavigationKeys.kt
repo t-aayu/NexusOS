@@ -22,6 +22,8 @@ import kotlinx.serialization.Serializable
 
 @Serializable data object ContactImport : NavKey
 
+@Serializable data object AutoImportRoute : NavKey
+
 @Serializable data object CsvImport : NavKey
 
 @Serializable data class QuickImportReview(

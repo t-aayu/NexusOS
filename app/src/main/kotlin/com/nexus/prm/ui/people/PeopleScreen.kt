@@ -92,6 +92,7 @@ fun PeopleScreen(
   onPersonClick: (String) -> Unit,
   onEditClick: (String) -> Unit,
   onSettingsClick: (() -> Unit)? = null,
+  onAutoImportClick: (() -> Unit)? = null,
   onImportContactsClick: (() -> Unit)? = null,
   onImportCsvClick: (() -> Unit)? = null,
   onImportVCardClick: (() -> Unit)? = null,
@@ -140,6 +141,9 @@ fun PeopleScreen(
           }
         },
         actions = {
+          if (onAutoImportClick != null) {
+            TextButton(onClick = onAutoImportClick) { Text("Auto Import") }
+          }
           if (onImportContactsClick != null) {
             TextButton(onClick = { showImportSources = true }) { Text("Import") }
           }

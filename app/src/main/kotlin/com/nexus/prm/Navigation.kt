@@ -35,6 +35,7 @@ import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
 import com.nexus.prm.ui.groups.GroupsScreen
 import com.nexus.prm.ui.groups.ManageGroupMembersDialog
+import com.nexus.prm.ui.imports.AutoImportScreen
 import com.nexus.prm.ui.imports.ContactImportScreen
 import com.nexus.prm.ui.imports.CsvImportScreen
 import com.nexus.prm.ui.imports.QuickImportReviewScreen
@@ -58,6 +59,7 @@ fun MainNavigation(
   val app = context.applicationContext as NexusApp
   val repository = app.directoryRepository
   val autoBackupManager = app.autoBackupManager
+  val autoImportIgnoreStore = app.autoImportIgnoreStore
   val backStack = rememberNavBackStack(People)
   val peopleViewModel: PeopleViewModel = viewModel { PeopleViewModel(repository) }
   val peopleListState = rememberLazyListState()
@@ -143,6 +145,7 @@ fun MainNavigation(
             onPersonClick = { id -> backStack.add(PersonDetail(profileId = id)) },
             onEditClick = { id -> backStack.add(PersonEdit(profileId = id)) },
             onSettingsClick = { backStack.add(Settings) },
+            onAutoImportClick = { backStack.add(AutoImportRoute) },
             onImportContactsClick = { backStack.add(ContactImport) },
             onImportCsvClick = { backStack.add(CsvImport) },
             onImportVCardClick = { backStack.add(QuickImportReview(openFilePickerOnStart = true)) },
@@ -197,6 +200,17 @@ fun MainNavigation(
         entry<ContactImport> {
           ContactImportScreen(
             repository = repository,
+            onBack = { backStack.removeLastOrNull() },
+            onImported = { summary ->
+              Toast.makeText(context, summary, Toast.LENGTH_LONG).show()
+              backStack.removeLastOrNull()
+            },
+          )
+        }
+        entry<AutoImportRoute> {
+          AutoImportScreen(
+            repository = repository,
+            ignoreStore = autoImportIgnoreStore,
             onBack = { backStack.removeLastOrNull() },
             onImported = { summary ->
               Toast.makeText(context, summary, Toast.LENGTH_LONG).show()

@@ -188,6 +188,55 @@ data class PersonEditDraft(
     )
   }
 
+  fun toPersonProfile(
+    allCategoryOptions: List<String>,
+    now: Long = System.currentTimeMillis(),
+  ): PersonProfile {
+    val trimmedName = name.trim()
+    val base = loadedExisting
+    val matchedSelectedLabel = categoryQuery.trim().takeIf { it.isNotEmpty() }?.let { typed ->
+      allCategoryOptions.firstOrNull { it.equals(typed, ignoreCase = true) }
+    }
+    val resolvedBuiltIn = matchedSelectedLabel?.let { PersonCategory.fromLabel(it) } ?: category
+    val resolvedCustom = when {
+      resolvedBuiltIn != null -> null
+      matchedSelectedLabel != null -> matchedSelectedLabel
+      else -> customCategory
+    }
+    val normalizedPhones = PersonProfile.normalizeContactList(
+      raw = phoneRows.map { LabeledContactValue(it.value, it.label, it.isPrimary) },
+      normalizer = DuplicateMatcher::normalizePhone,
+    )
+    val normalizedEmails = PersonProfile.normalizeContactList(
+      raw = emailRows.map { LabeledContactValue(it.value, it.label, it.isPrimary) },
+      normalizer = DuplicateMatcher::normalizeEmail,
+    )
+    return PersonProfile(
+      id = base?.id ?: profileId ?: pendingNewId,
+      name = trimmedName,
+      phone = normalizedPhones.firstOrNull { it.isPrimary }?.value.orEmpty(),
+      phones = normalizedPhones,
+      category = resolvedBuiltIn,
+      customCategory = resolvedCustom,
+      whereWeMet = whereWeMet,
+      email = normalizedEmails.firstOrNull { it.isPrimary }?.value.orEmpty(),
+      emails = normalizedEmails,
+      organisation = organisation,
+      designation = designation,
+      service = service,
+      cadre = cadre,
+      serviceBatch = serviceBatch,
+      foundationCourseBatch = foundationCourseBatch,
+      trainingGroup = trainingGroup,
+      otherDetails = otherDetails,
+      tags = tags,
+      photoFileName = if (removePhoto) null else existingPhotoFileName,
+      isFavourite = base?.isFavourite ?: false,
+      createdAtEpochMs = base?.createdAtEpochMs ?: now,
+      updatedAtEpochMs = now,
+    )
+  }
+
   companion object {
     private val json = Json {
       ignoreUnknownKeys = true
@@ -334,52 +383,11 @@ fun PersonEditScreen(
     scope.launch {
       try {
         val now = System.currentTimeMillis()
-        val base = draft.loadedExisting
         val tempPath = draft.pendingPhotoTempPath
         val pendingBytes = withContext(Dispatchers.IO) {
           DraftPhotoStorage.readTempPhoto(tempPath)
         }
-        val matchedSelectedLabel = draft.categoryQuery.trim().takeIf { it.isNotEmpty() }?.let { typed ->
-          allCategoryOptions.firstOrNull { it.equals(typed, ignoreCase = true) }
-        }
-        val resolvedBuiltIn = matchedSelectedLabel?.let { PersonCategory.fromLabel(it) } ?: draft.category
-        val resolvedCustom = when {
-          resolvedBuiltIn != null -> null
-          matchedSelectedLabel != null -> matchedSelectedLabel
-          else -> draft.customCategory
-        }
-        val normalizedPhones = PersonProfile.normalizeContactList(
-          raw = draft.phoneRows.map { LabeledContactValue(it.value, it.label, it.isPrimary) },
-          normalizer = DuplicateMatcher::normalizePhone,
-        )
-        val normalizedEmails = PersonProfile.normalizeContactList(
-          raw = draft.emailRows.map { LabeledContactValue(it.value, it.label, it.isPrimary) },
-          normalizer = DuplicateMatcher::normalizeEmail,
-        )
-        val profile = PersonProfile(
-          id = base?.id ?: draft.profileId ?: draft.pendingNewId,
-          name = trimmedName,
-          phone = normalizedPhones.firstOrNull { it.isPrimary }?.value.orEmpty(),
-          phones = normalizedPhones,
-          category = resolvedBuiltIn,
-          customCategory = resolvedCustom,
-          whereWeMet = draft.whereWeMet,
-          email = normalizedEmails.firstOrNull { it.isPrimary }?.value.orEmpty(),
-          emails = normalizedEmails,
-          organisation = draft.organisation,
-          designation = draft.designation,
-          service = draft.service,
-          cadre = draft.cadre,
-          serviceBatch = draft.serviceBatch,
-          foundationCourseBatch = draft.foundationCourseBatch,
-          trainingGroup = draft.trainingGroup,
-          otherDetails = draft.otherDetails,
-          tags = draft.tags,
-          photoFileName = if (draft.removePhoto) null else draft.existingPhotoFileName,
-          isFavourite = base?.isFavourite ?: false,
-          createdAtEpochMs = base?.createdAtEpochMs ?: now,
-          updatedAtEpochMs = now,
-        )
+        val profile = draft.toPersonProfile(allCategoryOptions = allCategoryOptions, now = now)
         val saved = repository.saveProfile(
           profile = profile,
           pendingPhotoBytes = pendingBytes,
@@ -476,7 +484,6 @@ fun PersonEditScreen(
         .padding(16.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-      val hasPhoto = (draft.pendingPhotoTempPath != null) || (!draft.removePhoto && draft.existingPhotoFileName != null)
       saveError?.let { msg ->
         Card(
           colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
@@ -503,366 +510,27 @@ fun PersonEditScreen(
           )
         }
       }
-      OutlinedTextField(
-        value = draft.name,
-        onValueChange = {
-          draft = draft.copy(name = it)
-          if (nameError != null && it.isNotBlank()) nameError = null
+      PersonFormFields(
+        draft = draft,
+        onDraftChange = { draft = it },
+        repository = repository,
+        allProfiles = allProfiles,
+        allCategoryOptions = allCategoryOptions,
+        suggestedTags = suggestedTags,
+        pendingPhotoBytes = pendingPhotoBytes,
+        onPickPhoto = { photoPickerLauncher.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) },
+        onRemovePhoto = {
+          DraftPhotoStorage.deleteTempPhoto(draft.pendingPhotoTempPath)
+          draft = draft.copy(pendingPhotoTempPath = null, removePhoto = true)
         },
-        label = { Text("Name *") },
-        colors = NexusFrostedStyle.textFieldColors(),
-        isError = nameError != null,
-        supportingText = nameError?.let { msg -> { Text(msg) } },
-        singleLine = true,
-        keyboardOptions = KeyboardOptions(
-          capitalization = KeyboardCapitalization.Words,
-          imeAction = ImeAction.Done,
-        ),
-        keyboardActions = KeyboardActions(onDone = { keyboardController?.hide() }),
-        modifier = Modifier
-          .fillMaxWidth()
-          .focusRequester(nameFocusRequester)
-          .bringIntoViewOnFocus(),
+        contactExpanded = contactExpanded,
+        onToggleContact = { contactExpanded = !contactExpanded },
+        contextExpanded = contextExpanded,
+        onToggleContext = { contextExpanded = !contextExpanded },
+        nameError = nameError,
+        onClearNameError = { nameError = null },
+        nameFocusRequester = nameFocusRequester,
       )
-
-      OptionalEditSection(
-        title = "Contact details",
-        expanded = contactExpanded,
-        onToggle = { contactExpanded = !contactExpanded },
-      ) {
-        MultiContactSection(
-          title = "Phone numbers",
-          fieldLabel = "Phone",
-          rows = draft.phoneRows,
-          keyboardType = KeyboardType.Phone,
-          onRowsChanged = { updated ->
-            val synced = PersonEditDraft.ensureTrailingEmptyRow(updated)
-            draft = draft.copy(
-              phoneRows = synced,
-              phone = synced.firstOrNull { it.value.isNotBlank() && it.isPrimary }?.value.orEmpty(),
-            )
-          },
-          onNext = { focusManager.moveFocus(FocusDirection.Down) },
-        )
-
-        MultiContactSection(
-          title = "Email addresses",
-          fieldLabel = "Email",
-          rows = draft.emailRows,
-          keyboardType = KeyboardType.Email,
-          onRowsChanged = { updated ->
-            val synced = PersonEditDraft.ensureTrailingEmptyRow(updated)
-            draft = draft.copy(
-              emailRows = synced,
-              email = synced.firstOrNull { it.value.isNotBlank() && it.isPrimary }?.value.orEmpty(),
-            )
-          },
-          onNext = { focusManager.moveFocus(FocusDirection.Down) },
-        )
-      }
-
-      OptionalEditSection(
-        title = "Work",
-        expanded = draft.moreDetailsExpanded,
-        onToggle = { draft = draft.copy(moreDetailsExpanded = !draft.moreDetailsExpanded) },
-      ) {
-        val nextFocusAction = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) })
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-          OutlinedTextField(
-            value = draft.service,
-            onValueChange = { draft = draft.copy(service = it) },
-            label = { Text("Service") },
-            colors = NexusFrostedStyle.textFieldColors(),
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters, imeAction = ImeAction.Next),
-            keyboardActions = nextFocusAction,
-            modifier = Modifier.weight(1f).bringIntoViewOnFocus(),
-          )
-          OutlinedTextField(
-            value = draft.serviceBatch,
-            onValueChange = { draft = draft.copy(serviceBatch = it) },
-            label = { Text("Batch") },
-            colors = NexusFrostedStyle.textFieldColors(),
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-            keyboardActions = nextFocusAction,
-            modifier = Modifier.weight(1f).bringIntoViewOnFocus(),
-          )
-        }
-        OutlinedTextField(
-          value = draft.cadre,
-          onValueChange = { draft = draft.copy(cadre = it) },
-          label = { Text("Cadre") },
-          colors = NexusFrostedStyle.textFieldColors(),
-          singleLine = true,
-          keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Next),
-          keyboardActions = nextFocusAction,
-          modifier = Modifier.fillMaxWidth().bringIntoViewOnFocus(),
-        )
-        OutlinedTextField(
-          value = draft.organisation,
-          onValueChange = { draft = draft.copy(organisation = it) },
-          label = { Text("Organisation") },
-          colors = NexusFrostedStyle.textFieldColors(),
-          singleLine = true,
-          keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Next),
-          keyboardActions = nextFocusAction,
-          modifier = Modifier.fillMaxWidth().bringIntoViewOnFocus(),
-        )
-        OutlinedTextField(
-          value = draft.designation,
-          onValueChange = { draft = draft.copy(designation = it) },
-          label = { Text("Designation") },
-          colors = NexusFrostedStyle.textFieldColors(),
-          singleLine = true,
-          keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Next),
-          keyboardActions = nextFocusAction,
-          modifier = Modifier.fillMaxWidth().bringIntoViewOnFocus(),
-        )
-      }
-
-      OptionalEditSection(
-        title = "Context and photo",
-        expanded = contextExpanded,
-        onToggle = { contextExpanded = !contextExpanded },
-      ) {
-        val trimmedCategoryQuery = draft.categoryQuery.trim()
-        val filteredCategories = remember(allCategoryOptions, trimmedCategoryQuery) {
-          if (trimmedCategoryQuery.isEmpty()) {
-            allCategoryOptions
-          } else {
-            allCategoryOptions.filter { it.contains(trimmedCategoryQuery, ignoreCase = true) }
-          }
-        }
-        val hasExactCategoryMatch = trimmedCategoryQuery.isNotEmpty() &&
-          allCategoryOptions.any { it.equals(trimmedCategoryQuery, ignoreCase = true) }
-
-        ExposedDropdownMenuBox(
-          expanded = categoryExpanded,
-          onExpandedChange = { categoryExpanded = it },
-        ) {
-          OutlinedTextField(
-            value = draft.categoryQuery,
-            onValueChange = { typed ->
-              val exact = allCategoryOptions.firstOrNull { it.equals(typed.trim(), ignoreCase = true) }
-              val builtIn = exact?.let { PersonCategory.fromLabel(it) }
-              draft = draft.copy(
-                categoryQuery = typed,
-                category = builtIn,
-                customCategory = if (builtIn == null) exact else null,
-              )
-              categoryExpanded = true
-            },
-            label = { Text("Category (optional)") },
-            singleLine = true,
-            trailingIcon = {
-              Row(verticalAlignment = Alignment.CenterVertically) {
-                if (draft.categoryQuery.isNotEmpty()) {
-                  IconButton(
-                    onClick = {
-                      draft = draft.copy(categoryQuery = "", category = null, customCategory = null)
-                      categoryExpanded = true
-                    },
-                  ) {
-                    Icon(Icons.Filled.Close, contentDescription = "Clear category")
-                  }
-                }
-                ExposedDropdownMenuDefaults.TrailingIcon(expanded = categoryExpanded)
-              }
-            },
-            colors = NexusFrostedStyle.textFieldColors(),
-            modifier = Modifier
-              .fillMaxWidth()
-              .menuAnchor(MenuAnchorType.PrimaryEditable, enabled = true),
-          )
-          ExposedDropdownMenu(
-            expanded = categoryExpanded,
-            onDismissRequest = { categoryExpanded = false },
-          ) {
-            filteredCategories.forEach { option ->
-              DropdownMenuItem(
-                text = { Text(option) },
-                trailingIcon = if (draft.categoryQuery.trim().equals(option, ignoreCase = true)) {
-                  { Icon(Icons.Filled.Check, contentDescription = null) }
-                } else null,
-                onClick = {
-                  val builtIn = PersonCategory.fromLabel(option)
-                  draft = draft.copy(
-                    categoryQuery = option,
-                    category = builtIn,
-                    customCategory = if (builtIn == null) option else null,
-                  )
-                  categoryExpanded = false
-                },
-              )
-            }
-            if (trimmedCategoryQuery.isNotEmpty() && !hasExactCategoryMatch) {
-              DropdownMenuItem(
-                text = {
-                  Text(
-                    text = "Create \u201C$trimmedCategoryQuery\u201D",
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.primary,
-                  )
-                },
-                leadingIcon = {
-                  Icon(
-                    imageVector = Icons.Filled.Add,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                  )
-                },
-                onClick = {
-                  categoryExpanded = false
-                  scope.launch {
-                    val savedLabel = repository.addCustomCategory(trimmedCategoryQuery)
-                    val builtIn = PersonCategory.fromLabel(savedLabel)
-                    draft = draft.copy(
-                      categoryQuery = savedLabel,
-                      category = builtIn,
-                      customCategory = if (builtIn == null) savedLabel else null,
-                    )
-                  }
-                },
-              )
-            }
-          }
-        }
-
-        OutlinedTextField(
-          value = draft.whereWeMet,
-          onValueChange = { draft = draft.copy(whereWeMet = it) },
-          label = { Text("Where we met") },
-          colors = NexusFrostedStyle.textFieldColors(),
-          minLines = 2,
-          maxLines = 4,
-          keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-          modifier = Modifier
-            .fillMaxWidth()
-            .bringIntoViewOnFocus(),
-        )
-
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-          Text(
-            text = "Tags",
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-          ) {
-            OutlinedTextField(
-              value = draft.tagInput,
-              onValueChange = { draft = draft.copy(tagInput = it) },
-              label = { Text("Add tag") },
-              colors = NexusFrostedStyle.textFieldColors(),
-              singleLine = true,
-              keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-              keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
-              modifier = Modifier
-                .weight(1f)
-                .bringIntoViewOnFocus(),
-            )
-            OutlinedButton(
-              onClick = {
-                val normalized = DirectorySearch.normalizeTags(draft.tags + draft.tagInput, allProfiles)
-                draft = draft.copy(tags = normalized, tagInput = "")
-              },
-              enabled = draft.tagInput.isNotBlank(),
-            ) {
-              Icon(Icons.Filled.Add, contentDescription = null)
-              Spacer(modifier = Modifier.width(4.dp))
-              Text("Add")
-            }
-          }
-          if (draft.tags.isNotEmpty()) {
-            FlowRow(
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
-              verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-              draft.tags.forEach { tag ->
-                InputChip(
-                  selected = true,
-                  onClick = {
-                    draft = draft.copy(tags = draft.tags.filterNot { it.equals(tag, ignoreCase = true) })
-                  },
-                  label = { Text(tag) },
-                  trailingIcon = { Icon(Icons.Filled.Close, contentDescription = "Remove $tag") },
-                )
-              }
-            }
-          }
-          val unusedSuggestions = suggestedTags.filter { candidate ->
-            draft.tags.none { it.equals(candidate, ignoreCase = true) }
-          }
-          if (unusedSuggestions.isNotEmpty()) {
-            FlowRow(
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
-              verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-              unusedSuggestions.take(8).forEach { suggestion ->
-                SuggestionChip(
-                  onClick = {
-                    draft = draft.copy(tags = DirectorySearch.normalizeTags(draft.tags + suggestion, allProfiles))
-                  },
-                  label = { Text("+ $suggestion") },
-                )
-              }
-            }
-          }
-        }
-
-        OutlinedTextField(
-          value = draft.otherDetails,
-          onValueChange = { draft = draft.copy(otherDetails = it) },
-          label = { Text("Other details") },
-          colors = NexusFrostedStyle.textFieldColors(),
-          minLines = 3,
-          maxLines = 6,
-          keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-          modifier = Modifier
-            .fillMaxWidth()
-            .bringIntoViewOnFocus(),
-        )
-
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          ProfileAvatar(
-            name = draft.name.ifBlank { "?" },
-            photoFileName = if (draft.removePhoto) null else draft.existingPhotoFileName,
-            loadPhotoBytes = repository::loadPhotoBytes,
-            size = 72.dp,
-            overridePhotoBytes = pendingPhotoBytes,
-          )
-          Spacer(modifier = Modifier.width(16.dp))
-          Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            OutlinedButton(
-              onClick = { photoPickerLauncher.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) },
-            ) {
-              Icon(Icons.Filled.PhotoCamera, contentDescription = null)
-              Spacer(modifier = Modifier.width(8.dp))
-              Text(if (hasPhoto) "Replace photo" else "Add photo")
-            }
-            if (hasPhoto) {
-              TextButton(
-                onClick = {
-                  DraftPhotoStorage.deleteTempPhoto(draft.pendingPhotoTempPath)
-                  draft = draft.copy(pendingPhotoTempPath = null, removePhoto = true)
-                },
-              ) {
-                Text("Remove photo", color = MaterialTheme.colorScheme.error)
-              }
-            }
-          }
-        }
-      }
 
       Spacer(modifier = Modifier.height(8.dp))
       Button(
@@ -940,6 +608,399 @@ fun PersonEditScreen(
         }
       },
     )
+  }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+internal fun PersonFormFields(
+  draft: PersonEditDraft,
+  onDraftChange: (PersonEditDraft) -> Unit,
+  repository: DirectoryRepository,
+  allProfiles: List<PersonProfile>,
+  allCategoryOptions: List<String>,
+  suggestedTags: List<String>,
+  pendingPhotoBytes: ByteArray?,
+  onPickPhoto: () -> Unit,
+  onRemovePhoto: () -> Unit,
+  contactExpanded: Boolean,
+  onToggleContact: () -> Unit,
+  contextExpanded: Boolean,
+  onToggleContext: () -> Unit,
+  nameError: String? = null,
+  onClearNameError: () -> Unit = {},
+  nameFocusRequester: FocusRequester? = null,
+) {
+  val scope = rememberCoroutineScope()
+  val focusManager = LocalFocusManager.current
+  val keyboardController = LocalSoftwareKeyboardController.current
+  var categoryExpanded by remember { mutableStateOf(false) }
+  val hasPhoto = (draft.pendingPhotoTempPath != null) || (!draft.removePhoto && draft.existingPhotoFileName != null)
+
+  val nameModifier = Modifier
+    .fillMaxWidth()
+    .let { if (nameFocusRequester != null) it.focusRequester(nameFocusRequester) else it }
+    .bringIntoViewOnFocus()
+
+  OutlinedTextField(
+    value = draft.name,
+    onValueChange = {
+      onDraftChange(draft.copy(name = it))
+      if (nameError != null && it.isNotBlank()) onClearNameError()
+    },
+    label = { Text("Name *") },
+    colors = NexusFrostedStyle.textFieldColors(),
+    isError = nameError != null,
+    supportingText = nameError?.let { msg -> { Text(msg) } },
+    singleLine = true,
+    keyboardOptions = KeyboardOptions(
+      capitalization = KeyboardCapitalization.Words,
+      imeAction = ImeAction.Done,
+    ),
+    keyboardActions = KeyboardActions(onDone = { keyboardController?.hide() }),
+    modifier = nameModifier,
+  )
+
+  OptionalEditSection(
+    title = "Contact details",
+    expanded = contactExpanded,
+    onToggle = onToggleContact,
+  ) {
+    MultiContactSection(
+      title = "Phone numbers",
+      fieldLabel = "Phone",
+      rows = draft.phoneRows,
+      keyboardType = KeyboardType.Phone,
+      onRowsChanged = { updated ->
+        val synced = PersonEditDraft.ensureTrailingEmptyRow(updated)
+        onDraftChange(
+          draft.copy(
+            phoneRows = synced,
+            phone = synced.firstOrNull { it.value.isNotBlank() && it.isPrimary }?.value.orEmpty(),
+          ),
+        )
+      },
+      onNext = { focusManager.moveFocus(FocusDirection.Down) },
+    )
+
+    MultiContactSection(
+      title = "Email addresses",
+      fieldLabel = "Email",
+      rows = draft.emailRows,
+      keyboardType = KeyboardType.Email,
+      onRowsChanged = { updated ->
+        val synced = PersonEditDraft.ensureTrailingEmptyRow(updated)
+        onDraftChange(
+          draft.copy(
+            emailRows = synced,
+            email = synced.firstOrNull { it.value.isNotBlank() && it.isPrimary }?.value.orEmpty(),
+          ),
+        )
+      },
+      onNext = { focusManager.moveFocus(FocusDirection.Down) },
+    )
+  }
+
+  OptionalEditSection(
+    title = "Work Details",
+    expanded = draft.moreDetailsExpanded,
+    onToggle = { onDraftChange(draft.copy(moreDetailsExpanded = !draft.moreDetailsExpanded)) },
+  ) {
+    val nextFocusAction = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) })
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      OutlinedTextField(
+        value = draft.service,
+        onValueChange = { onDraftChange(draft.copy(service = it)) },
+        label = { Text("Service") },
+        colors = NexusFrostedStyle.textFieldColors(),
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters, imeAction = ImeAction.Next),
+        keyboardActions = nextFocusAction,
+        modifier = Modifier.weight(1f).bringIntoViewOnFocus(),
+      )
+      OutlinedTextField(
+        value = draft.serviceBatch,
+        onValueChange = { onDraftChange(draft.copy(serviceBatch = it)) },
+        label = { Text("Batch") },
+        colors = NexusFrostedStyle.textFieldColors(),
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+        keyboardActions = nextFocusAction,
+        modifier = Modifier.weight(1f).bringIntoViewOnFocus(),
+      )
+    }
+    OutlinedTextField(
+      value = draft.cadre,
+      onValueChange = { onDraftChange(draft.copy(cadre = it)) },
+      label = { Text("Cadre") },
+      colors = NexusFrostedStyle.textFieldColors(),
+      singleLine = true,
+      keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Next),
+      keyboardActions = nextFocusAction,
+      modifier = Modifier.fillMaxWidth().bringIntoViewOnFocus(),
+    )
+    OutlinedTextField(
+      value = draft.organisation,
+      onValueChange = { onDraftChange(draft.copy(organisation = it)) },
+      label = { Text("Organisation") },
+      colors = NexusFrostedStyle.textFieldColors(),
+      singleLine = true,
+      keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Next),
+      keyboardActions = nextFocusAction,
+      modifier = Modifier.fillMaxWidth().bringIntoViewOnFocus(),
+    )
+    OutlinedTextField(
+      value = draft.designation,
+      onValueChange = { onDraftChange(draft.copy(designation = it)) },
+      label = { Text("Designation") },
+      colors = NexusFrostedStyle.textFieldColors(),
+      singleLine = true,
+      keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Next),
+      keyboardActions = nextFocusAction,
+      modifier = Modifier.fillMaxWidth().bringIntoViewOnFocus(),
+    )
+  }
+
+  OptionalEditSection(
+    title = "Context and photo",
+    expanded = contextExpanded,
+    onToggle = onToggleContext,
+  ) {
+    val trimmedCategoryQuery = draft.categoryQuery.trim()
+    val filteredCategories = remember(allCategoryOptions, trimmedCategoryQuery) {
+      if (trimmedCategoryQuery.isEmpty()) {
+        allCategoryOptions
+      } else {
+        allCategoryOptions.filter { it.contains(trimmedCategoryQuery, ignoreCase = true) }
+      }
+    }
+    val hasExactCategoryMatch = trimmedCategoryQuery.isNotEmpty() &&
+      allCategoryOptions.any { it.equals(trimmedCategoryQuery, ignoreCase = true) }
+
+    ExposedDropdownMenuBox(
+      expanded = categoryExpanded,
+      onExpandedChange = { categoryExpanded = it },
+    ) {
+      OutlinedTextField(
+        value = draft.categoryQuery,
+        onValueChange = { typed ->
+          val exact = allCategoryOptions.firstOrNull { it.equals(typed.trim(), ignoreCase = true) }
+          val builtIn = exact?.let { PersonCategory.fromLabel(it) }
+          onDraftChange(
+            draft.copy(
+              categoryQuery = typed,
+              category = builtIn,
+              customCategory = if (builtIn == null) exact else null,
+            ),
+          )
+          categoryExpanded = true
+        },
+        label = { Text("Category (optional)") },
+        singleLine = true,
+        trailingIcon = {
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            if (draft.categoryQuery.isNotEmpty()) {
+              IconButton(
+                onClick = {
+                  onDraftChange(draft.copy(categoryQuery = "", category = null, customCategory = null))
+                  categoryExpanded = true
+                },
+              ) {
+                Icon(Icons.Filled.Close, contentDescription = "Clear category")
+              }
+            }
+            ExposedDropdownMenuDefaults.TrailingIcon(expanded = categoryExpanded)
+          }
+        },
+        colors = NexusFrostedStyle.textFieldColors(),
+        modifier = Modifier
+          .fillMaxWidth()
+          .menuAnchor(MenuAnchorType.PrimaryEditable, enabled = true),
+      )
+      ExposedDropdownMenu(
+        expanded = categoryExpanded,
+        onDismissRequest = { categoryExpanded = false },
+      ) {
+        filteredCategories.forEach { option ->
+          DropdownMenuItem(
+            text = { Text(option) },
+            trailingIcon = if (draft.categoryQuery.trim().equals(option, ignoreCase = true)) {
+              { Icon(Icons.Filled.Check, contentDescription = null) }
+            } else null,
+            onClick = {
+              val builtIn = PersonCategory.fromLabel(option)
+              onDraftChange(
+                draft.copy(
+                  categoryQuery = option,
+                  category = builtIn,
+                  customCategory = if (builtIn == null) option else null,
+                ),
+              )
+              categoryExpanded = false
+            },
+          )
+        }
+        if (trimmedCategoryQuery.isNotEmpty() && !hasExactCategoryMatch) {
+          DropdownMenuItem(
+            text = {
+              Text(
+                text = "Create \u201C$trimmedCategoryQuery\u201D",
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary,
+              )
+            },
+            leadingIcon = {
+              Icon(
+                imageVector = Icons.Filled.Add,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+              )
+            },
+            onClick = {
+              categoryExpanded = false
+              scope.launch {
+                val savedLabel = repository.addCustomCategory(trimmedCategoryQuery)
+                val builtIn = PersonCategory.fromLabel(savedLabel)
+                onDraftChange(
+                  draft.copy(
+                    categoryQuery = savedLabel,
+                    category = builtIn,
+                    customCategory = if (builtIn == null) savedLabel else null,
+                  ),
+                )
+              }
+            },
+          )
+        }
+      }
+    }
+
+    OutlinedTextField(
+      value = draft.whereWeMet,
+      onValueChange = { onDraftChange(draft.copy(whereWeMet = it)) },
+      label = { Text("Where we met") },
+      colors = NexusFrostedStyle.textFieldColors(),
+      minLines = 2,
+      maxLines = 4,
+      keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+      modifier = Modifier
+        .fillMaxWidth()
+        .bringIntoViewOnFocus(),
+    )
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+      Text(
+        text = "Tags",
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        OutlinedTextField(
+          value = draft.tagInput,
+          onValueChange = { onDraftChange(draft.copy(tagInput = it)) },
+          label = { Text("Add tag") },
+          colors = NexusFrostedStyle.textFieldColors(),
+          singleLine = true,
+          keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+          keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
+          modifier = Modifier
+            .weight(1f)
+            .bringIntoViewOnFocus(),
+        )
+        OutlinedButton(
+          onClick = {
+            val normalized = DirectorySearch.normalizeTags(draft.tags + draft.tagInput, allProfiles)
+            onDraftChange(draft.copy(tags = normalized, tagInput = ""))
+          },
+          enabled = draft.tagInput.isNotBlank(),
+        ) {
+          Icon(Icons.Filled.Add, contentDescription = null)
+          Spacer(modifier = Modifier.width(4.dp))
+          Text("Add")
+        }
+      }
+      if (draft.tags.isNotEmpty()) {
+        FlowRow(
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          draft.tags.forEach { tag ->
+            InputChip(
+              selected = true,
+              onClick = {
+                onDraftChange(draft.copy(tags = draft.tags.filterNot { it.equals(tag, ignoreCase = true) }))
+              },
+              label = { Text(tag) },
+              trailingIcon = { Icon(Icons.Filled.Close, contentDescription = "Remove $tag") },
+            )
+          }
+        }
+      }
+      val unusedSuggestions = suggestedTags.filter { candidate ->
+        draft.tags.none { it.equals(candidate, ignoreCase = true) }
+      }
+      if (unusedSuggestions.isNotEmpty()) {
+        FlowRow(
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          unusedSuggestions.take(8).forEach { suggestion ->
+            SuggestionChip(
+              onClick = {
+                onDraftChange(draft.copy(tags = DirectorySearch.normalizeTags(draft.tags + suggestion, allProfiles)))
+              },
+              label = { Text("+ $suggestion") },
+            )
+          }
+        }
+      }
+    }
+
+    OutlinedTextField(
+      value = draft.otherDetails,
+      onValueChange = { onDraftChange(draft.copy(otherDetails = it)) },
+      label = { Text("Other details") },
+      colors = NexusFrostedStyle.textFieldColors(),
+      minLines = 3,
+      maxLines = 6,
+      keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+      modifier = Modifier
+        .fillMaxWidth()
+        .bringIntoViewOnFocus(),
+    )
+
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      ProfileAvatar(
+        name = draft.name.ifBlank { "?" },
+        photoFileName = if (draft.removePhoto) null else draft.existingPhotoFileName,
+        loadPhotoBytes = repository::loadPhotoBytes,
+        size = 72.dp,
+        overridePhotoBytes = pendingPhotoBytes,
+      )
+      Spacer(modifier = Modifier.width(16.dp))
+      Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        OutlinedButton(onClick = onPickPhoto) {
+          Icon(Icons.Filled.PhotoCamera, contentDescription = null)
+          Spacer(modifier = Modifier.width(8.dp))
+          Text(if (hasPhoto) "Replace photo" else "Add photo")
+        }
+        if (hasPhoto) {
+          TextButton(onClick = onRemovePhoto) {
+            Text("Remove photo", color = MaterialTheme.colorScheme.error)
+          }
+        }
+      }
+    }
   }
 }
 
