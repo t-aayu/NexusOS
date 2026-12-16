@@ -109,6 +109,7 @@ import com.nexus.prm.data.roster.RosterImportSummary
 import com.nexus.prm.data.roster.RosterItemAction
 import com.nexus.prm.data.roster.RosterPhotoStatus
 import com.nexus.prm.data.roster.RosterPreviewItem
+import com.nexus.prm.data.roster.RosterRankStatus
 import com.nexus.prm.ui.components.ProfileAvatar
 import com.nexus.prm.ui.theme.NexusFrostedStyle
 import java.io.File
@@ -1314,6 +1315,20 @@ private fun RosterPreviewRowCard(
             overflow = TextOverflow.Ellipsis,
           )
         }
+        item.rankPreviewLine?.let { rankLine ->
+          val rankLabel = if (item.matchedProfile != null && item.rankStatus != null) {
+            "$rankLine · ${item.rankStatus.label}"
+          } else {
+            rankLine
+          }
+          Text(
+            text = rankLabel,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
         Row(
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -1542,8 +1557,36 @@ private fun RosterContactComparisonDialog(
           }
         }
 
-        // Incoming summary for new/invalid records
-        if (existing == null) {
+        // Other details & rank preview for both existing and new contacts
+        if (existing != null) {
+          val liveRankStatus = when {
+            action == RosterItemAction.SKIP && item.rankPreviewLine != null -> RosterRankStatus.SKIPPED
+            item.differences.any { it.field == RosterConflictField.UPSC_RANK } -> when (fieldChoices[RosterConflictField.UPSC_RANK]) {
+              FieldChoice.USE_IMPORTED -> RosterRankStatus.REPLACED
+              FieldChoice.KEEP_EXISTING -> RosterRankStatus.PRESERVED
+              null -> RosterRankStatus.CONFLICT
+            }
+            else -> item.rankStatus
+          }
+          if (item.rankPreviewLine != null || existing.otherDetails.isNotBlank() || item.incoming.otherDetails.isNotBlank()) {
+            HorizontalDivider()
+            Text("Other details & rank", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+            if (item.rankPreviewLine != null && liveRankStatus != null) {
+              Text(
+                text = "Rank: ${item.rankPreviewLine} (${liveRankStatus.label})",
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.primary,
+              )
+            }
+            if (existing.otherDetails.isNotBlank()) {
+              Text("Existing other details:\n${existing.otherDetails}", style = MaterialTheme.typography.bodySmall)
+            }
+            if (item.incoming.otherDetails.isNotBlank()) {
+              Text("Incoming other details:\n${item.incoming.otherDetails}", style = MaterialTheme.typography.bodySmall)
+            }
+          }
+        } else {
           HorizontalDivider()
           Text("Incoming details", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
           if (item.incoming.phones.isNotEmpty()) Text("Phones: ${item.incoming.phones.joinToString(", ")}", style = MaterialTheme.typography.bodySmall)
@@ -1553,6 +1596,9 @@ private fun RosterContactComparisonDialog(
           if (item.incoming.cadre.isNotBlank()) Text("Cadre: ${item.incoming.cadre}", style = MaterialTheme.typography.bodySmall)
           if (item.incoming.organisation.isNotBlank()) Text("Organisation: ${item.incoming.organisation}", style = MaterialTheme.typography.bodySmall)
           if (item.incoming.designation.isNotBlank()) Text("Designation: ${item.incoming.designation}", style = MaterialTheme.typography.bodySmall)
+          if (item.incoming.otherDetails.isNotBlank()) {
+            Text("Other details:\n${item.incoming.otherDetails}", style = MaterialTheme.typography.bodySmall)
+          }
         }
 
         // Contact-level action chips
@@ -1602,11 +1648,21 @@ private fun RosterContactComparisonDialog(
           } else {
             fieldChoices
           }
+          val updatedRankStatus = when {
+            action == RosterItemAction.SKIP && item.rankPreviewLine != null -> RosterRankStatus.SKIPPED
+            item.differences.any { it.field == RosterConflictField.UPSC_RANK } -> when (resolvedChoices[RosterConflictField.UPSC_RANK]) {
+              FieldChoice.USE_IMPORTED -> RosterRankStatus.REPLACED
+              FieldChoice.KEEP_EXISTING -> RosterRankStatus.PRESERVED
+              null -> RosterRankStatus.CONFLICT
+            }
+            else -> item.rankStatus
+          }
           onUpdateItem(
             item.copy(
               action = action,
               targetProfileId = targetProfileId,
               fieldChoices = resolvedChoices,
+              rankStatus = updatedRankStatus,
               selected = action != RosterItemAction.SKIP,
             ),
           )

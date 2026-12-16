@@ -110,8 +110,23 @@ enum class RosterConflictField(val label: String) {
   DESIGNATION("Designation"),
   ORGANISATION("Organisation"),
   CATEGORY("Category"),
+  UPSC_RANK("UPSC Rank"),
   PHOTO("Photo"),
 }
+
+enum class RosterRankStatus(val label: String) {
+  ADDED("Added"),
+  PRESERVED("Preserved"),
+  SKIPPED("Skipped"),
+  REPLACED("Replaced after confirmation"),
+  CONFLICT("Conflict — review"),
+}
+
+data class UpscRankLine(
+  val year: Int,
+  val rank: Int,
+  val rawLine: String,
+)
 
 enum class FieldChoice {
   KEEP_EXISTING,
@@ -142,6 +157,8 @@ data class RosterPreviewItem(
   val newEmailsToAdd: List<String> = emptyList(),
   val newTagsToAdd: List<String> = emptyList(),
   val otherDetailsLinesToAdd: List<String> = emptyList(),
+  val rankPreviewLine: String? = null,
+  val rankStatus: RosterRankStatus? = null,
   val willAddPhoto: Boolean = false,
   val hasPhotoConflict: Boolean = false,
   val duplicateWithinRosterOfIndex: Int? = null,

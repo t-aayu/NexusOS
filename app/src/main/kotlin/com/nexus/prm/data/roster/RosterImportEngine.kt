@@ -233,9 +233,12 @@ object RosterImportEngine {
         )
       }
 
+      val incomingRank = extractUpscRankLines(effectiveIncomingForNew(incoming, bulkOptions).otherDetails).firstOrNull()
       RosterPreviewItem(
         incoming = incoming,
         classification = RosterContactClassification.NEW,
+        rankPreviewLine = incomingRank?.rawLine,
+        rankStatus = if (incomingRank != null) RosterRankStatus.ADDED else null,
         willAddPhoto = bulkOptions.importPhotos && incoming.photoStatus == RosterPhotoStatus.AVAILABLE,
         selected = true,
         action = RosterItemAction.CREATE_NEW,
@@ -322,15 +325,35 @@ object RosterImportEngine {
       hasSafeAdditions = true
     }
 
-    // Foundation Course batch / training group / other details lines
-    val otherLinesToAdd = computeMissingOtherDetailsLines(
+    // Foundation Course batch / training group / other details / UPSC rank lines (exact line-level comparison)
+    val otherMergePlan = analyzeOtherDetailsMerge(
       existingOtherDetails = existingMigrated.otherDetails,
       fcBatch = effectiveIncoming.fcBatch,
       trainingGroup = effectiveIncoming.trainingGroup,
       incomingOtherDetails = effectiveIncoming.otherDetails,
     )
+    val otherLinesToAdd = otherMergePlan.linesToAppend
     if (otherLinesToAdd.isNotEmpty() && bulkOptions.fillMissingInfo) {
       hasSafeAdditions = true
+    }
+    otherMergePlan.rankConflicts.forEach { conflict ->
+      differences += FieldDifference(
+        field = RosterConflictField.UPSC_RANK,
+        existingValue = conflict.existing.rawLine,
+        incomingValue = conflict.incoming.rawLine,
+      )
+    }
+
+    val existingRanks = extractUpscRankLines(existingMigrated.otherDetails)
+    val incomingRanks = extractUpscRankLines(effectiveIncoming.otherDetails)
+    val primaryRankLine = incomingRanks.firstOrNull()?.rawLine ?: existingRanks.firstOrNull()?.rawLine
+    val rankStatus = when {
+      otherMergePlan.rankConflicts.isNotEmpty() -> RosterRankStatus.CONFLICT
+      incomingRanks.any { inc -> existingRanks.none { it.year == inc.year } } ->
+        if (bulkOptions.fillMissingInfo) RosterRankStatus.ADDED else RosterRankStatus.SKIPPED
+      incomingRanks.isNotEmpty() -> RosterRankStatus.SKIPPED
+      existingRanks.isNotEmpty() -> RosterRankStatus.PRESERVED
+      else -> null
     }
 
     // Photo handling: preserve existing photo by default; add if missing
@@ -378,6 +401,8 @@ object RosterImportEngine {
       newEmailsToAdd = newEmails,
       newTagsToAdd = newTags,
       otherDetailsLinesToAdd = otherLinesToAdd,
+      rankPreviewLine = primaryRankLine,
+      rankStatus = rankStatus,
       willAddPhoto = willAddPhoto,
       hasPhotoConflict = hasPhotoConflict,
       issueMessage = issueMsg,
@@ -572,22 +597,15 @@ object RosterImportEngine {
       base.tags
     }
 
-    // Merge FC batch / training group / other details lines without duplicating
-    val missingOtherLines = if (bulkOptions.fillMissingInfo) {
-      computeMissingOtherDetailsLines(
-        existingOtherDetails = base.otherDetails,
-        fcBatch = incoming.fcBatch,
-        trainingGroup = incoming.trainingGroup,
-        incomingOtherDetails = incoming.otherDetails,
-      )
-    } else {
-      emptyList()
-    }
-    val mergedOtherDetails = if (missingOtherLines.isEmpty()) {
-      base.otherDetails
-    } else {
-      (listOf(base.otherDetails.trim()).filter { it.isNotEmpty() } + missingOtherLines).joinToString("\n")
-    }
+    // Merge FC batch / training group / other details / UPSC rank lines without duplicating or overwriting notes
+    val mergedOtherDetails = mergeOtherDetails(
+      existingOtherDetails = base.otherDetails,
+      fcBatch = incoming.fcBatch,
+      trainingGroup = incoming.trainingGroup,
+      incomingOtherDetails = incoming.otherDetails,
+      rankChoice = fieldChoices[RosterConflictField.UPSC_RANK] ?: FieldChoice.KEEP_EXISTING,
+      fillMissingInfo = bulkOptions.fillMissingInfo,
+    )
 
     return base.copy(
       name = resolvedName,
@@ -684,6 +702,7 @@ object RosterImportEngine {
               item.willAddPhoto
             item.copy(
               fieldChoices = choices,
+              rankStatus = if (item.rankStatus == RosterRankStatus.CONFLICT) RosterRankStatus.PRESERVED else item.rankStatus,
               action = if (hasMissingToImport) RosterItemAction.MERGE else RosterItemAction.SKIP,
               selected = hasMissingToImport,
             )
@@ -715,46 +734,169 @@ object RosterImportEngine {
     )
   }
 
-  internal fun computeMissingOtherDetailsLines(
+  internal data class RankConflict(
+    val existing: UpscRankLine,
+    val incoming: UpscRankLine,
+  )
+
+  internal data class OtherDetailsMergePlan(
+    val linesToAppend: List<String>,
+    val rankConflicts: List<RankConflict>,
+  )
+
+  private val UPSC_RANK_REGEX = Regex("^UPSC\\s+(\\d{4})\\s+Rank\\s+(\\d+)$", RegexOption.IGNORE_CASE)
+
+  internal fun parseUpscRankLine(rawLine: String): UpscRankLine? {
+    val trimmed = rawLine.trim()
+    val match = UPSC_RANK_REGEX.matchEntire(trimmed) ?: return null
+    val year = match.groupValues[1].toIntOrNull() ?: return null
+    val rank = match.groupValues[2].toIntOrNull() ?: return null
+    return UpscRankLine(year = year, rank = rank, rawLine = trimmed)
+  }
+
+  internal fun extractUpscRankLines(text: String): List<UpscRankLine> =
+    splitOtherDetailsLines(text).mapNotNull { parseUpscRankLine(it) }
+
+  internal fun splitOtherDetailsLines(text: String): List<String> =
+    text.replace("\r\n", "\n")
+      .replace('\r', '\n')
+      .split('\n')
+      .map { it.trim() }
+      .filter { it.isNotEmpty() }
+
+  internal fun normalizeOtherDetailsLine(line: String): String =
+    line.trim().replace(Regex("\\s+"), " ").lowercase(Locale.ROOT)
+
+  internal fun analyzeOtherDetailsMerge(
     existingOtherDetails: String,
     fcBatch: String,
     trainingGroup: String,
     incomingOtherDetails: String,
-  ): List<String> {
-    val existing = existingOtherDetails.trim()
-    val lines = mutableListOf<String>()
+  ): OtherDetailsMergePlan {
+    val existingLines = splitOtherDetailsLines(existingOtherDetails)
+    val existingNormalized = existingLines.map(::normalizeOtherDetailsLine).toSet()
+    val existingRanksByYear = linkedMapOf<Int, UpscRankLine>()
+    for (line in existingLines) {
+      val parsed = parseUpscRankLine(line)
+      if (parsed != null && parsed.year !in existingRanksByYear) {
+        existingRanksByYear[parsed.year] = parsed
+      }
+    }
+
+    val linesToAppend = mutableListOf<String>()
+    val queuedNormalized = hashSetOf<String>()
+    val queuedRanksByYear = linkedMapOf<Int, UpscRankLine>()
+    val rankConflicts = mutableListOf<RankConflict>()
 
     val fc = fcBatch.trim()
     if (fc.isNotEmpty()) {
       val standardLine = "Foundation Course batch: $fc"
-      val altLine = "Foundation Course: $fc"
-      if (!existing.contains(standardLine, ignoreCase = true) &&
-        !existing.contains(altLine, ignoreCase = true)
-      ) {
-        lines += standardLine
+      val standardNorm = normalizeOtherDetailsLine(standardLine)
+      val altNorm = normalizeOtherDetailsLine("Foundation Course: $fc")
+      if (standardNorm !in existingNormalized && altNorm !in existingNormalized && queuedNormalized.add(standardNorm)) {
+        linesToAppend += standardLine
       }
     }
 
     val tg = trainingGroup.trim()
     if (tg.isNotEmpty()) {
       val tgLine = "Training group: $tg"
-      if (!existing.contains(tgLine, ignoreCase = true)) {
-        lines += tgLine
+      val tgNorm = normalizeOtherDetailsLine(tgLine)
+      if (tgNorm !in existingNormalized && queuedNormalized.add(tgNorm)) {
+        linesToAppend += tgLine
       }
     }
 
-    val other = incomingOtherDetails.trim()
-    if (other.isNotEmpty()) {
-      for (part in other.lines().map { it.trim() }.filter { it.isNotEmpty() }) {
-        if (!existing.contains(part, ignoreCase = true) &&
-          lines.none { it.equals(part, ignoreCase = true) }
-        ) {
-          lines += part
+    for (part in splitOtherDetailsLines(incomingOtherDetails)) {
+      val incomingRank = parseUpscRankLine(part)
+      if (incomingRank != null) {
+        val existingRank = existingRanksByYear[incomingRank.year]
+        if (existingRank != null) {
+          if (existingRank.rank != incomingRank.rank) {
+            if (rankConflicts.none { it.existing.year == incomingRank.year }) {
+              rankConflicts += RankConflict(existing = existingRank, incoming = incomingRank)
+            }
+          }
+          // Identical rank for the same year -> skip
+        } else if (incomingRank.year !in queuedRanksByYear) {
+          queuedRanksByYear[incomingRank.year] = incomingRank
+          queuedNormalized.add(normalizeOtherDetailsLine(incomingRank.rawLine))
+          linesToAppend += incomingRank.rawLine
+        }
+      } else {
+        val partNorm = normalizeOtherDetailsLine(part)
+        if (partNorm !in existingNormalized && queuedNormalized.add(partNorm)) {
+          linesToAppend += part
         }
       }
     }
-    return lines
+
+    return OtherDetailsMergePlan(
+      linesToAppend = linesToAppend,
+      rankConflicts = rankConflicts,
+    )
   }
+
+  internal fun mergeOtherDetails(
+    existingOtherDetails: String,
+    fcBatch: String,
+    trainingGroup: String,
+    incomingOtherDetails: String,
+    rankChoice: FieldChoice,
+    fillMissingInfo: Boolean,
+  ): String {
+    val plan = analyzeOtherDetailsMerge(
+      existingOtherDetails = existingOtherDetails,
+      fcBatch = fcBatch,
+      trainingGroup = trainingGroup,
+      incomingOtherDetails = incomingOtherDetails,
+    )
+
+    val replaceByYear = if (rankChoice == FieldChoice.USE_IMPORTED) {
+      plan.rankConflicts.associate { it.existing.year to it.incoming.rawLine }
+    } else {
+      emptyMap()
+    }
+    val toAppend = if (fillMissingInfo) plan.linesToAppend else emptyList()
+
+    if (replaceByYear.isEmpty() && toAppend.isEmpty()) {
+      return existingOtherDetails
+    }
+
+    val existingRawLines = existingOtherDetails
+      .replace("\r\n", "\n")
+      .replace('\r', '\n')
+      .split('\n')
+      .let { raw -> if (raw.size == 1 && raw[0].isEmpty()) emptyList() else raw }
+
+    val updatedExistingLines = existingRawLines.map { line ->
+      val parsed = parseUpscRankLine(line)
+      if (parsed != null && parsed.year in replaceByYear) {
+        replaceByYear.getValue(parsed.year)
+      } else {
+        line
+      }
+    }
+
+    return (updatedExistingLines + toAppend).joinToString("\n")
+  }
+
+  internal fun computeMissingOtherDetailsLines(
+    existingOtherDetails: String,
+    fcBatch: String,
+    trainingGroup: String,
+    incomingOtherDetails: String,
+  ): List<String> = analyzeOtherDetailsMerge(
+    existingOtherDetails = existingOtherDetails,
+    fcBatch = fcBatch,
+    trainingGroup = trainingGroup,
+    incomingOtherDetails = incomingOtherDetails,
+  ).linesToAppend
+
+  private fun effectiveIncomingForNew(
+    incoming: ParsedRosterContact,
+    bulkOptions: RosterBulkOptions,
+  ): ParsedRosterContact = applyBulkDefaultsToIncoming(incoming, bulkOptions)
 
   private fun normalizeNameServiceKey(name: String, service: String): String? {
     val n = name.trim().replace(Regex("\\s+"), " ").lowercase(Locale.ROOT)

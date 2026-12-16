@@ -477,6 +477,208 @@ class RosterImportTest {
     assertArrayEquals(validPngBytes, restoredRepo.loadPhotoBytes(restoredImported.photoFileName!!))
   }
 
+  // ==================== UPSC RANK & OTHER DETAILS HARDENING TESTS ====================
+
+  @Test
+  fun rankImport_newAndExistingContacts_preservesNotesAndFcBatch_andClassifiesRankOnlyAsSafeUpdate() = runTest {
+    val repo = newRepo()
+    val existing = repo.saveProfile(
+      profile = PersonProfile(
+        id = "p-notes",
+        name = "Priya Nair",
+        phone = "9876500001",
+        service = "IAS",
+        serviceBatch = "2026",
+        otherDetails = "Met during trekking.\nInterested in public policy.",
+      ),
+      pendingPhotoBytes = validPngBytes,
+    )
+
+    // New contact with rank + existing contact with FC batch & rank
+    val incoming = listOf(
+      parsedContact(
+        index = 0,
+        name = "New Ranker",
+        phones = listOf("9876500002"),
+        service = "IAS",
+        serviceBatch = "2026",
+        otherDetails = "UPSC 2025 Rank 143",
+      ),
+      parsedContact(
+        index = 1,
+        name = "Priya Nair",
+        phones = listOf("+91 98765 00001"),
+        service = "IAS",
+        serviceBatch = "2026",
+        fcBatch = "101st Foundation Course",
+        otherDetails = "UPSC 2025 Rank 143",
+      ),
+      parsedContact(
+        index = 2,
+        name = "No Rank Officer",
+        phones = listOf("9876500003"),
+        service = "IPS",
+        serviceBatch = "2026",
+        otherDetails = "",
+      ),
+    )
+
+    val preview = RosterImportEngine.buildPreview(incoming, repo.profiles.value)
+    assertEquals(RosterContactClassification.NEW, preview[0].classification)
+    assertEquals("UPSC 2025 Rank 143", preview[0].rankPreviewLine)
+    assertEquals(RosterRankStatus.ADDED, preview[0].rankStatus)
+
+    assertEquals(RosterContactClassification.SAFE_UPDATE, preview[1].classification)
+    assertEquals("UPSC 2025 Rank 143", preview[1].rankPreviewLine)
+    assertEquals(RosterRankStatus.ADDED, preview[1].rankStatus)
+
+    assertEquals(RosterContactClassification.NEW, preview[2].classification)
+    assertNull(preview[2].rankPreviewLine)
+
+    val ops = RosterImportEngine.buildCommitOperations(preview, repo.profiles.value, RosterBulkOptions())
+    repo.commitRosterImportBatch(ops)
+
+    val updatedPriya = repo.getProfile(existing.id)!!
+    assertEquals(
+      "Met during trekking.\nInterested in public policy.\nFoundation Course batch: 101st Foundation Course\nUPSC 2025 Rank 143",
+      updatedPriya.otherDetails,
+    )
+    assertEquals(existing.photoFileName, updatedPriya.photoFileName)
+
+    // Repeat import (with extra whitespace, CRLF, and case differences) -> UP_TO_DATE and zero changes
+    val repeatIncoming = listOf(
+      parsedContact(
+        index = 0,
+        name = "Priya Nair",
+        phones = listOf("9876500001"),
+        service = "IAS",
+        serviceBatch = "2026",
+        fcBatch = "101st Foundation Course",
+        otherDetails = "  upsc   2025  rank  143 \r\n",
+      ),
+    )
+    val repeatPreview = RosterImportEngine.buildPreview(repeatIncoming, repo.profiles.value)
+    assertEquals(RosterContactClassification.UP_TO_DATE, repeatPreview.single().classification)
+    assertEquals(RosterRankStatus.SKIPPED, repeatPreview.single().rankStatus)
+    assertTrue(RosterImportEngine.buildCommitOperations(repeatPreview, repo.profiles.value, RosterBulkOptions()).isEmpty())
+
+    // Rank-only update on an existing contact that already has FC batch
+    val rankOnlyTarget = repo.saveProfile(
+      PersonProfile(
+        id = "p-rank-only",
+        name = "Arjun Rao",
+        phone = "9876500004",
+        service = "IAS",
+        serviceBatch = "2026",
+        otherDetails = "Foundation Course batch: 101st Foundation Course",
+      ),
+    )
+    val rankOnlyPreview = RosterImportEngine.buildPreview(
+      listOf(
+        parsedContact(
+          index = 0,
+          name = "Arjun Rao",
+          phones = listOf("9876500004"),
+          service = "IAS",
+          serviceBatch = "2026",
+          fcBatch = "101st Foundation Course",
+          otherDetails = "UPSC 2025 Rank 57",
+        ),
+      ),
+      repo.profiles.value,
+    )
+    assertEquals(RosterContactClassification.SAFE_UPDATE, rankOnlyPreview.single().classification)
+    assertEquals(RosterRankStatus.ADDED, rankOnlyPreview.single().rankStatus)
+    repo.commitRosterImportBatch(
+      RosterImportEngine.buildCommitOperations(rankOnlyPreview, repo.profiles.value, RosterBulkOptions()),
+    )
+    assertEquals(
+      "Foundation Course batch: 101st Foundation Course\nUPSC 2025 Rank 57",
+      repo.getProfile(rankOnlyTarget.id)!!.otherDetails,
+    )
+  }
+
+  @Test
+  fun rankComparison_distinguishesPartialNumbers_differentYears_andResolvesSameYearConflictInPlace() = runTest {
+    val repo = newRepo()
+    val profile = repo.saveProfile(
+      PersonProfile(
+        id = "p-ranks",
+        name = "Siddharth Sen",
+        phone = "9876500010",
+        service = "IAS",
+        serviceBatch = "2026",
+        otherDetails = "Room 143 in hostel\nUPSC 2025 Rank 143",
+      ),
+      pendingPhotoBytes = validPngBytes,
+    )
+
+    // Arbitrary personal note with number is NOT parsed as a rank
+    assertNull(RosterImportEngine.parseUpscRankLine("Room 143 in hostel"))
+    assertNull(RosterImportEngine.parseUpscRankLine("Met UPSC 2025 Rank 143 batchmate"))
+    assertEquals(UpscRankLine(2025, 143, "UPSC 2025 Rank 143"), RosterImportEngine.parseUpscRankLine("  UPSC 2025 Rank 143 "))
+
+    // Rank 1 vs Rank 143 (same year) -> CONFLICT (NOT treated as substring match!)
+    val rank1Preview = RosterImportEngine.buildPreview(
+      listOf(parsedContact(0, "Siddharth Sen", phones = listOf("9876500010"), service = "IAS", serviceBatch = "2026", otherDetails = "UPSC 2025 Rank 1")),
+      repo.profiles.value,
+    )
+    assertEquals(RosterContactClassification.CONFLICT, rank1Preview.single().classification)
+    assertEquals(RosterConflictField.UPSC_RANK, rank1Preview.single().differences.single().field)
+    assertEquals(RosterRankStatus.CONFLICT, rank1Preview.single().rankStatus)
+
+    // Rank 14 vs Rank 143 (same year) -> CONFLICT (NOT treated as substring match!)
+    val rank14Preview = RosterImportEngine.buildPreview(
+      listOf(parsedContact(0, "Siddharth Sen", phones = listOf("9876500010"), service = "IAS", serviceBatch = "2026", otherDetails = "UPSC 2025 Rank 14")),
+      repo.profiles.value,
+    )
+    assertEquals(RosterContactClassification.CONFLICT, rank14Preview.single().classification)
+    assertEquals(RosterConflictField.UPSC_RANK, rank14Preview.single().differences.single().field)
+
+    // Different year (2024 vs 2025) -> SAFE_UPDATE, preserves BOTH years!
+    val diffYearPreview = RosterImportEngine.buildPreview(
+      listOf(parsedContact(0, "Siddharth Sen", phones = listOf("9876500010"), service = "IAS", serviceBatch = "2026", otherDetails = "UPSC 2024 Rank 57")),
+      repo.profiles.value,
+    )
+    assertEquals(RosterContactClassification.SAFE_UPDATE, diffYearPreview.single().classification)
+    repo.commitRosterImportBatch(
+      RosterImportEngine.buildCommitOperations(diffYearPreview, repo.profiles.value, RosterBulkOptions()),
+    )
+    assertEquals(
+      "Room 143 in hostel\nUPSC 2025 Rank 143\nUPSC 2024 Rank 57",
+      repo.getProfile(profile.id)!!.otherDetails,
+    )
+
+    // Resolve same-year conflict (2025: 143 -> 14) with USE_IMPORTED -> replaces ONLY the 2025 line!
+    val conflictPreview = RosterImportEngine.buildPreview(
+      listOf(parsedContact(0, "Siddharth Sen", phones = listOf("9876500010"), service = "IAS", serviceBatch = "2026", otherDetails = "UPSC 2025 Rank 14")),
+      repo.profiles.value,
+    )
+    assertEquals(RosterContactClassification.CONFLICT, conflictPreview.single().classification)
+    val resolvedReplace = conflictPreview.single().copy(
+      selected = true,
+      action = RosterItemAction.MERGE,
+      fieldChoices = mapOf(RosterConflictField.UPSC_RANK to FieldChoice.USE_IMPORTED),
+    )
+    repo.commitRosterImportBatch(
+      RosterImportEngine.buildCommitOperations(listOf(resolvedReplace), repo.profiles.value, RosterBulkOptions()),
+    )
+    val afterReplace = repo.getProfile(profile.id)!!
+    assertEquals(
+      "Room 143 in hostel\nUPSC 2025 Rank 14\nUPSC 2024 Rank 57",
+      afterReplace.otherDetails,
+    )
+    assertEquals(profile.photoFileName, afterReplace.photoFileName)
+
+    // Missing incoming rank preserves existing ranks
+    val noIncomingRank = RosterImportEngine.buildPreview(
+      listOf(parsedContact(0, "Siddharth Sen", phones = listOf("9876500010"), service = "IAS", serviceBatch = "2026", otherDetails = "")),
+      repo.profiles.value,
+    )
+    assertEquals(RosterContactClassification.UP_TO_DATE, noIncomingRank.single().classification)
+    assertEquals(RosterRankStatus.PRESERVED, noIncomingRank.single().rankStatus)
+  }
+
   private fun parsedContact(
     index: Int,
     name: String,
@@ -488,6 +690,7 @@ class RosterImportTest {
     tags: List<String> = emptyList(),
     photoFile: File? = null,
     photoStatus: RosterPhotoStatus = RosterPhotoStatus.NOT_PROVIDED,
+    otherDetails: String = "",
   ) = ParsedRosterContact(
     index = index,
     rowKey = "roster-$index",
@@ -506,7 +709,7 @@ class RosterImportTest {
     photoPath = photoFile?.name,
     photoFile = photoFile,
     photoStatus = photoStatus,
-    otherDetails = "",
+    otherDetails = otherDetails,
     sourcePage = null,
     sourceRow = null,
   )
