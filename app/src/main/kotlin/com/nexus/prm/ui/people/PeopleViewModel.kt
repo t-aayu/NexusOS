@@ -20,6 +20,7 @@ data class PeopleFilterState(
   val selectedReusableGroupId: String? = null,
   val favouritesOnly: Boolean = false,
   val recentlyAddedOnly: Boolean = false,
+  val temporaryProfileIds: Set<String>? = null,
 )
 
 data class PeopleUiState(
@@ -83,19 +84,23 @@ class PeopleViewModel(
       selectedReusableGroupId = activeReusableGroup?.id,
     )
 
+    val baseFiltered = DirectorySearch.filterAndSort(
+      profiles = allProfiles,
+      query = normalizedFilter.query,
+      selectedCategory = null,
+      selectedTrainingGroup = normalizedFilter.selectedTrainingGroup,
+      favouritesOnly = normalizedFilter.favouritesOnly,
+      recentlyAddedOnly = normalizedFilter.recentlyAddedOnly,
+      selectedGroupMemberIds = groupMemberIds ?: activeReusableGroup?.memberIds?.toSet(),
+      selectedCategoryLabel = normalizedFilter.selectedCategoryLabel,
+      allGroups = allGroups,
+    )
+    val tempIds = normalizedFilter.temporaryProfileIds
+    val visible = if (tempIds != null) baseFiltered.filter { it.id in tempIds } else baseFiltered
+
     return PeopleUiState(
       totalCount = groupMemberIds?.size ?: allProfiles.size,
-      visibleProfiles = DirectorySearch.filterAndSort(
-        profiles = allProfiles,
-        query = normalizedFilter.query,
-        selectedCategory = null,
-        selectedTrainingGroup = normalizedFilter.selectedTrainingGroup,
-        favouritesOnly = normalizedFilter.favouritesOnly,
-        recentlyAddedOnly = normalizedFilter.recentlyAddedOnly,
-        selectedGroupMemberIds = groupMemberIds ?: activeReusableGroup?.memberIds?.toSet(),
-        selectedCategoryLabel = normalizedFilter.selectedCategoryLabel,
-        allGroups = allGroups,
-      ),
+      visibleProfiles = visible,
       availableCategories = availableCategories,
       trainingGroups = trainingGroups,
       reusableGroups = allGroups,
@@ -125,6 +130,15 @@ class PeopleViewModel(
 
   fun onToggleRecentlyAdded() {
     filterState.value = filterState.value.copy(recentlyAddedOnly = !filterState.value.recentlyAddedOnly)
+  }
+
+  fun setTemporaryProfileIdsFilter(ids: Collection<String>) {
+    val idSet = ids.toSet()
+    filterState.value = PeopleFilterState(temporaryProfileIds = idSet.takeIf { it.isNotEmpty() })
+  }
+
+  fun clearTemporaryProfileIdsFilter() {
+    filterState.value = filterState.value.copy(temporaryProfileIds = null)
   }
 
   fun clearDirectoryFilters() {

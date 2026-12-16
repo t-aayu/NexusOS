@@ -96,6 +96,7 @@ fun PeopleScreen(
   onImportContactsClick: (() -> Unit)? = null,
   onImportCsvClick: (() -> Unit)? = null,
   onImportVCardClick: (() -> Unit)? = null,
+  onImportRosterClick: (() -> Unit)? = null,
   modifier: Modifier = Modifier,
   listState: LazyListState = rememberLazyListState(),
   group: ContactGroup? = null,
@@ -251,6 +252,16 @@ fun PeopleScreen(
             onClick = { showFilters = true },
             label = { Text(if (filterCount == 0) "Filters" else "Filters ($filterCount)") },
           )
+          uiState.filter.temporaryProfileIds?.let { tempIds ->
+            FilterChip(
+              selected = true,
+              onClick = { viewModel.clearTemporaryProfileIdsFilter() },
+              label = { Text("Imported (${tempIds.size})") },
+              trailingIcon = {
+                Icon(Icons.Filled.Close, contentDescription = "Clear imported filter", modifier = Modifier.size(16.dp))
+              },
+            )
+          }
         }
       }
 
@@ -315,6 +326,10 @@ fun PeopleScreen(
       onVCard = {
         showImportSources = false
         onImportVCardClick()
+      },
+      onRoster = {
+        showImportSources = false
+        onImportRosterClick?.invoke()
       },
     )
   }

@@ -39,6 +39,7 @@ import com.nexus.prm.ui.imports.AutoImportScreen
 import com.nexus.prm.ui.imports.ContactImportScreen
 import com.nexus.prm.ui.imports.CsvImportScreen
 import com.nexus.prm.ui.imports.QuickImportReviewScreen
+import com.nexus.prm.ui.imports.RosterImportScreen
 import com.nexus.prm.ui.people.PeopleScreen
 import com.nexus.prm.ui.people.PeopleViewModel
 import com.nexus.prm.ui.profile.PersonDetailScreen
@@ -149,6 +150,7 @@ fun MainNavigation(
             onImportContactsClick = { backStack.add(ContactImport) },
             onImportCsvClick = { backStack.add(CsvImport) },
             onImportVCardClick = { backStack.add(QuickImportReview(openFilePickerOnStart = true)) },
+            onImportRosterClick = { backStack.add(RosterImportRoute) },
             listState = peopleListState,
           )
         }
@@ -214,6 +216,16 @@ fun MainNavigation(
             onBack = { backStack.removeLastOrNull() },
             onImported = { summary ->
               Toast.makeText(context, summary, Toast.LENGTH_LONG).show()
+              backStack.removeLastOrNull()
+            },
+          )
+        }
+        entry<RosterImportRoute> {
+          RosterImportScreen(
+            repository = repository,
+            onBack = { backStack.removeLastOrNull() },
+            onViewImportedContacts = { ids ->
+              peopleViewModel.setTemporaryProfileIdsFilter(ids)
               backStack.removeLastOrNull()
             },
           )

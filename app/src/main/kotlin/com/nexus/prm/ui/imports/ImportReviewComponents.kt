@@ -11,6 +11,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContactPage
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.FolderZip
 import androidx.compose.material.icons.outlined.People
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -33,6 +34,7 @@ internal fun ImportSourceSheet(
   onContacts: () -> Unit,
   onCsv: () -> Unit,
   onVCard: () -> Unit,
+  onRoster: () -> Unit = {},
 ) {
   ModalBottomSheet(onDismissRequest = onDismiss) {
     Column(modifier = Modifier.verticalScroll(rememberScrollState()).padding(bottom = 12.dp)) {
@@ -42,22 +44,28 @@ internal fun ImportSourceSheet(
         style = MaterialTheme.typography.titleLarge,
       )
       ListItem(
-        headlineContent = { Text("Android contacts") },
+        headlineContent = { Text("Import from Android Contacts") },
         supportingContent = { Text("Choose people saved on this device") },
         leadingContent = { Icon(Icons.Outlined.People, contentDescription = null) },
         modifier = Modifier.clickable(onClick = onContacts),
       )
       ListItem(
-        headlineContent = { Text("CSV roster") },
-        supportingContent = { Text("Review rows from a roster file") },
+        headlineContent = { Text("Import vCard") },
+        supportingContent = { Text("Open a single-contact .vcf file") },
+        leadingContent = { Icon(Icons.Outlined.ContactPage, contentDescription = null) },
+        modifier = Modifier.clickable(onClick = onVCard),
+      )
+      ListItem(
+        headlineContent = { Text("Import CSV") },
+        supportingContent = { Text("Review rows from a CSV roster file") },
         leadingContent = { Icon(Icons.Outlined.Description, contentDescription = null) },
         modifier = Modifier.clickable(onClick = onCsv),
       )
       ListItem(
-        headlineContent = { Text("vCard") },
-        supportingContent = { Text("Open a single-contact .vcf file") },
-        leadingContent = { Icon(Icons.Outlined.ContactPage, contentDescription = null) },
-        modifier = Modifier.clickable(onClick = onVCard),
+        headlineContent = { Text("Import Roster") },
+        supportingContent = { Text("Import a ZIP or JSON roster with optional photos") },
+        leadingContent = { Icon(Icons.Outlined.FolderZip, contentDescription = null) },
+        modifier = Modifier.clickable(onClick = onRoster),
       )
     }
   }

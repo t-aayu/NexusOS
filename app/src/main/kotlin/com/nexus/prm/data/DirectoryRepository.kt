@@ -1,5 +1,7 @@
 package com.nexus.prm.data
 
+import com.nexus.prm.data.roster.RosterCommitOperation
+import com.nexus.prm.data.roster.RosterCommitResult
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -88,6 +90,15 @@ interface DirectoryRepository {
   suspend fun inspectBackup(encryptedBytes: ByteArray, password: String): BackupPreview
   suspend fun applyBackup(preview: BackupPreview)
   suspend fun applyMergeRestore(preview: BackupPreview, keepDuplicateIds: Set<String> = emptySet()): MergeOutcome
+  suspend fun createPreImportSafetyBackup(): File
+  suspend fun commitRosterImportBatch(
+    operations: List<RosterCommitOperation>,
+    addToGroupId: String? = null,
+    createGroupName: String? = null,
+    safetyBackupPath: String? = null,
+    photoCompressor: (File) -> ByteArray? = { PhotoUtils.copyAndCompressFromFile(it) },
+    onProgress: (Int, Int) -> Unit = { _, _ -> },
+  ): RosterCommitResult
 }
 
 class LocalDirectoryRepository(
@@ -105,6 +116,7 @@ class LocalDirectoryRepository(
   private val photosDir = File(filesDir, "photos")
   internal var beforeSnapshotPersistHook: (() -> Unit)? = null
   internal var afterSnapshotWriteHook: (() -> Unit)? = null
+  internal var safetyBackupHook: (() -> Unit)? = null
   internal var commitRenamer: (File, File) -> Boolean = { source, destination ->
     if (source.renameTo(destination)) {
       true
@@ -755,6 +767,241 @@ class LocalDirectoryRepository(
         _ownerCard.value = outcome.mergedOwnerCard
         _customCategories.value = outcome.mergedCustomCategories
         outcome.copy(mergedProfiles = candidateProfiles)
+      } catch (t: Throwable) {
+        for (staged in stagedFiles) {
+          deletePhotoFile(staged)
+        }
+        throw t
+      }
+    }
+  }
+
+  override suspend fun createPreImportSafetyBackup(): File = withContext(ioDispatcher) {
+    safetyBackupHook?.invoke()
+    val snapshot = mutex.withLock {
+      val currentProfiles = _profiles.value
+      val capturedPhotos = linkedMapOf<String, ByteArray>()
+      for (profile in currentProfiles) {
+        val photoName = profile.photoFileName ?: continue
+        if (photoName in capturedPhotos) continue
+        val file = safePhotoFile(photoName) ?: continue
+        if (file.exists()) {
+          val decrypted = runCatching { crypto.decrypt(file.readBytes()) }.getOrNull()
+          if (decrypted != null && decrypted.isNotEmpty()) {
+            capturedPhotos[photoName] = decrypted
+          }
+        }
+      }
+      ExportSnapshot(
+        profiles = currentProfiles,
+        groups = _groups.value,
+        ownerCard = _ownerCard.value,
+        customCategories = _customCategories.value,
+        photos = capturedPhotos,
+      )
+    }
+
+    val now = System.currentTimeMillis()
+    val manifest = BackupManifest(
+      schemaVersion = DirectorySnapshot.CURRENT_SCHEMA_VERSION,
+      createdAtEpochMs = now,
+      profiles = snapshot.profiles,
+      groups = snapshot.groups,
+      ownerCard = snapshot.ownerCard,
+      customCategories = snapshot.customCategories,
+    )
+    val zipBytes = ByteArrayOutputStream().use { baos ->
+      ZipOutputStream(baos).use { zip ->
+        zip.putNextEntry(ZipEntry(MANIFEST_ENTRY))
+        zip.write(json.encodeToString(manifest).encodeToByteArray())
+        zip.closeEntry()
+        for ((photoName, photoBytes) in snapshot.photos) {
+          zip.putNextEntry(ZipEntry("$PHOTOS_PREFIX$photoName"))
+          zip.write(photoBytes)
+          zip.closeEntry()
+        }
+      }
+      baos.toByteArray()
+    }
+
+    val safetyDir = File(filesDir, "safety_backups")
+    if (!safetyDir.exists() && !safetyDir.mkdirs()) {
+      throw IOException("Could not create safety backup directory.")
+    }
+    val target = File(safetyDir, "pre_import_$now.enc")
+    val tmp = File(safetyDir, "pre_import_$now.enc.tmp")
+    val encrypted = crypto.encrypt(zipBytes)
+    atomicWriteFile(target = target, tmp = tmp, bytes = encrypted)
+
+    // Verify safety backup exists and decrypts validly before proceeding.
+    if (!target.exists() || target.length() <= 0L) {
+      throw IOException("Safety backup verification failed: file is missing or empty.")
+    }
+    val verifiedZip = runCatching { crypto.decrypt(target.readBytes()) }.getOrElse { err ->
+      throw IOException("Safety backup verification failed: could not decrypt backup.", err)
+    }
+    var foundManifest = false
+    ZipInputStream(ByteArrayInputStream(verifiedZip)).use { zis ->
+      var entry = zis.nextEntry
+      while (entry != null) {
+        if (entry.name == MANIFEST_ENTRY) {
+          foundManifest = true
+          break
+        }
+        entry = zis.nextEntry
+      }
+    }
+    if (!foundManifest) {
+      throw IOException("Safety backup verification failed: manifest missing.")
+    }
+    target
+  }
+
+  override suspend fun commitRosterImportBatch(
+    operations: List<RosterCommitOperation>,
+    addToGroupId: String?,
+    createGroupName: String?,
+    safetyBackupPath: String?,
+    photoCompressor: (File) -> ByteArray?,
+    onProgress: (Int, Int) -> Unit,
+  ): RosterCommitResult = withContext(ioDispatcher) {
+    mutex.withLock {
+      if (operations.isEmpty()) {
+        return@withLock RosterCommitResult(
+          addedCount = 0,
+          updatedCount = 0,
+          importedProfileIds = emptyList(),
+          photosImportedCount = 0,
+          existingPhotosPreservedCount = 0,
+          photosUnavailableCount = 0,
+          failedCount = 0,
+          issueMessages = emptyList(),
+          safetyBackupPath = safetyBackupPath,
+        )
+      }
+
+      val stagedFiles = mutableListOf<String>()
+      val obsoletePhotos = mutableListOf<String>()
+      val running = _profiles.value.toMutableList()
+      val importedIds = mutableListOf<String>()
+      val issueMessages = mutableListOf<String>()
+      var addedCount = 0
+      var updatedCount = 0
+      var photosImportedCount = 0
+      var existingPhotosPreservedCount = 0
+      var photosUnavailableCount = 0
+      val now = System.currentTimeMillis()
+
+      try {
+        operations.forEachIndexed { idx, op ->
+          onProgress(idx + 1, operations.size)
+
+          val existingIndex = op.existingProfileId?.let { id -> running.indexOfFirst { it.id == id } } ?: -1
+          val existing = if (existingIndex >= 0) running[existingIndex] else null
+          val oldPhoto = existing?.photoFileName
+
+          var finalPhotoFileName = oldPhoto
+          val photoFile = op.photoFileToImport
+          if (photoFile != null) {
+            val shouldWrite = oldPhoto.isNullOrBlank() || op.replaceExistingPhoto
+            if (shouldWrite) {
+              val compressed = runCatching { photoCompressor(photoFile) }.getOrNull()
+              if (compressed != null && compressed.isNotEmpty()) {
+                val generated = "${UUID.randomUUID()}.jpg"
+                writeEncryptedPhoto(generated, compressed)
+                stagedFiles += generated
+                finalPhotoFileName = generated
+                photosImportedCount++
+                if (!oldPhoto.isNullOrBlank() && oldPhoto != generated) {
+                  obsoletePhotos += oldPhoto
+                }
+              } else {
+                photosUnavailableCount++
+                issueMessages += "Could not process photo for row ${op.rowKey}; contact details imported without photo."
+              }
+            } else {
+              existingPhotosPreservedCount++
+            }
+          } else if (!oldPhoto.isNullOrBlank()) {
+            existingPhotosPreservedCount++
+          } else {
+            photosUnavailableCount++
+          }
+
+          val normalized = normalizeProfile(
+            profile = op.profile.copy(
+              id = existing?.id ?: op.profile.id,
+              photoFileName = finalPhotoFileName,
+              postings = existing?.postings ?: op.profile.postings,
+              introductions = existing?.introductions ?: op.profile.introductions,
+              isFavourite = existing?.isFavourite ?: op.profile.isFavourite,
+              createdAtEpochMs = existing?.createdAtEpochMs ?: (now + idx),
+              updatedAtEpochMs = now + idx,
+            ),
+            existingProfiles = running.filterNot { it.id == (existing?.id ?: op.profile.id) },
+          ).withSyncedPostings()
+
+          if (existing != null && existingIndex >= 0) {
+            running[existingIndex] = normalized
+            updatedCount++
+          } else {
+            running += normalized
+            addedCount++
+          }
+          importedIds += normalized.id
+        }
+
+        val updatedCategories = DirectorySearch.normalizeCategoryList(
+          _customCategories.value + running.mapNotNull { it.customCategory },
+        )
+
+        var updatedGroups = _groups.value
+        val trimmedNewGroup = createGroupName?.trim().orEmpty()
+        if (trimmedNewGroup.isNotEmpty()) {
+          val existingGroup = updatedGroups.firstOrNull { it.name.equals(trimmedNewGroup, ignoreCase = true) }
+          updatedGroups = if (existingGroup != null) {
+            updatedGroups.map { g ->
+              if (g.id == existingGroup.id) g.copy(memberIds = (g.memberIds + importedIds).distinct()) else g
+            }
+          } else {
+            updatedGroups + ContactGroup(
+              id = UUID.randomUUID().toString(),
+              name = trimmedNewGroup,
+              memberIds = importedIds.distinct(),
+              createdAtEpochMs = now,
+            )
+          }
+        } else if (!addToGroupId.isNullOrBlank()) {
+          updatedGroups = updatedGroups.map { g ->
+            if (g.id == addToGroupId) g.copy(memberIds = (g.memberIds + importedIds).distinct()) else g
+          }
+        }
+
+        persistSnapshot(
+          profiles = running,
+          groups = updatedGroups,
+          ownerCard = _ownerCard.value,
+          customCategories = updatedCategories,
+        )
+        _profiles.value = running
+        _groups.value = updatedGroups
+        _customCategories.value = updatedCategories
+
+        for (obsolete in obsoletePhotos) {
+          deletePhotoFile(obsolete)
+        }
+
+        RosterCommitResult(
+          addedCount = addedCount,
+          updatedCount = updatedCount,
+          importedProfileIds = importedIds,
+          photosImportedCount = photosImportedCount,
+          existingPhotosPreservedCount = existingPhotosPreservedCount,
+          photosUnavailableCount = photosUnavailableCount,
+          failedCount = 0,
+          issueMessages = issueMessages,
+          safetyBackupPath = safetyBackupPath,
+        )
       } catch (t: Throwable) {
         for (staged in stagedFiles) {
           deletePhotoFile(staged)

@@ -11,7 +11,7 @@
 - **Fast capture & import/export**:
   - **Add person** with **Save and add another** and duplicate detection.
   - Home-screen **Quick Capture** widget and **Add to Nexus** capture from shared text, selected text, or single-contact `.vcf` files.
-  - Android Contacts import, CSV roster import/export, and privacy-safe `.vcf` contact sharing (keeping private notes, tags, groups, photos, postings, and introductions private).
+  - Android Contacts import (with multi-select, full editor, and **Auto Import** per-number review), CSV roster import/export, **ZIP/JSON Roster import with photos and intelligent merge** (see [ROSTER_IMPORT_FORMAT.md](ROSTER_IMPORT_FORMAT.md)), and privacy-safe `.vcf` contact sharing (keeping private notes, tags, groups, photos, postings, and introductions private).
 - **Search & match hints**:
   - Compact single-row search across names, numbers, emails, postings, introductions, tags, and groups with concise match-reason hints on non-name matches.
 - **My contact card**:
