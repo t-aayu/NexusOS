@@ -34,6 +34,7 @@ internal fun ImportSourceSheet(
   onContacts: () -> Unit,
   onCsv: () -> Unit,
   onVCard: () -> Unit,
+  showRosterImport: Boolean = false,
   onRoster: () -> Unit = {},
 ) {
   ModalBottomSheet(onDismissRequest = onDismiss) {
@@ -61,12 +62,14 @@ internal fun ImportSourceSheet(
         leadingContent = { Icon(Icons.Outlined.Description, contentDescription = null) },
         modifier = Modifier.clickable(onClick = onCsv),
       )
-      ListItem(
-        headlineContent = { Text("Import Roster") },
-        supportingContent = { Text("Import a ZIP or JSON roster with optional photos") },
-        leadingContent = { Icon(Icons.Outlined.FolderZip, contentDescription = null) },
-        modifier = Modifier.clickable(onClick = onRoster),
-      )
+      if (showRosterImport) {
+        ListItem(
+          headlineContent = { Text("Import Roster") },
+          supportingContent = { Text("Import a ZIP or JSON roster with optional photos") },
+          leadingContent = { Icon(Icons.Outlined.FolderZip, contentDescription = null) },
+          modifier = Modifier.clickable(onClick = onRoster),
+        )
+      }
     }
   }
 }

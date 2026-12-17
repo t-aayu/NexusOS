@@ -29,8 +29,10 @@ import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.outlined.Contacts
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.AlertDialog
@@ -57,7 +59,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -69,6 +74,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nexus.prm.data.ContactShareHelper
 import com.nexus.prm.data.CountryPreferences
@@ -79,6 +87,13 @@ import com.nexus.prm.data.LabeledContactValue
 import com.nexus.prm.data.PersonProfile
 import com.nexus.prm.data.PostingEntry
 import com.nexus.prm.data.PostingValidation
+import com.nexus.prm.data.export.AndroidContactsGateway
+import com.nexus.prm.data.export.AndroidContactsProviderGateway
+import com.nexus.prm.data.export.AndroidExportEngine
+import com.nexus.prm.data.export.AndroidExportHistoryStore
+import com.nexus.prm.data.export.ContactAndroidStatusInfo
+import com.nexus.prm.data.export.ContactAndroidSyncStatus
+import com.nexus.prm.data.export.ExportNamingPreset
 import com.nexus.prm.ui.components.DatePickerField
 import com.nexus.prm.ui.components.ProfileAvatar
 import com.nexus.prm.ui.components.SearchableContactPickerDialog
@@ -88,7 +103,9 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 internal fun formatWhatsAppDigits(
   rawPhone: String,
@@ -131,6 +148,9 @@ fun PersonDetailScreen(
   onBack: () -> Unit,
   onEdit: (String) -> Unit,
   onOpenProfile: (String) -> Unit = {},
+  onExportToAndroidContacts: (String) -> Unit = {},
+  gateway: AndroidContactsGateway? = null,
+  historyStore: AndroidExportHistoryStore? = null,
   modifier: Modifier = Modifier,
 ) {
   val profiles by repository.profiles.collectAsStateWithLifecycle()
@@ -141,6 +161,40 @@ fun PersonDetailScreen(
   }
   val scope = rememberCoroutineScope()
   val context = LocalContext.current
+  val lifecycleOwner = LocalLifecycleOwner.current
+  var statusRefreshToken by remember { mutableIntStateOf(0) }
+  var androidStatus by remember(profileId) { mutableStateOf<ContactAndroidStatusInfo?>(null) }
+
+  DisposableEffect(lifecycleOwner) {
+    val observer = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_RESUME) {
+        statusRefreshToken++
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+  }
+
+  LaunchedEffect(profile, gateway, historyStore, statusRefreshToken) {
+    if (profile != null && gateway != null && historyStore != null) {
+      androidStatus = withContext(Dispatchers.IO) {
+        val hasRead = gateway.hasReadPermission()
+        val raws = if (hasRead) gateway.readAllRawContacts() else emptyList()
+        val prevLink = historyStore.latestLinkByProfileId()[profile.id]
+        val prefs = historyStore.state.value.preferences
+        val preset = runCatching { ExportNamingPreset.valueOf(prefs.namingPresetName) }
+          .getOrDefault(ExportNamingPreset.NAME_SERVICE_BATCH_BRACKETS)
+        AndroidExportEngine.evaluateContactStatus(
+          profile = profile,
+          rawContacts = raws,
+          previousLink = prevLink,
+          hasReadPermission = hasRead,
+          namingPreset = preset,
+          customTemplate = prefs.customNamingTemplate,
+        )
+      }
+    }
+  }
   var showHistory by rememberSaveable(profileId) { mutableStateOf(false) }
   val overviewScroll = rememberScrollState()
   val historyScroll = rememberScrollState()
@@ -268,6 +322,47 @@ fun PersonDetailScreen(
             )
             Spacer(Modifier.width(6.dp))
             Text(if (profile.isFavourite) "Favourited" else "Favourite")
+          }
+          val exportActionLabel = when (androidStatus?.status) {
+            ContactAndroidSyncStatus.SAVED_IN_ANDROID,
+            ContactAndroidSyncStatus.PREVIOUSLY_EXPORTED,
+            -> "Review Android Contact"
+            ContactAndroidSyncStatus.UPDATES_AVAILABLE -> "Update Android Contact"
+            else -> "Save to Android Contacts"
+          }
+          TextButton(onClick = { onExportToAndroidContacts(profile.id) }) {
+            Icon(Icons.Outlined.Contacts, contentDescription = null)
+            Spacer(Modifier.width(6.dp))
+            Text(exportActionLabel)
+          }
+        }
+
+        androidStatus?.let { statusInfo ->
+          Spacer(Modifier.height(4.dp))
+          FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
+            AssistChip(
+              onClick = { statusRefreshToken++ },
+              label = { Text(statusInfo.status.label, style = MaterialTheme.typography.labelSmall) },
+            )
+            if (statusInfo.matchedContactId != null) {
+              AssistChip(
+                onClick = {
+                  val opened = AndroidContactsProviderGateway.openContactInAndroidContacts(
+                    context = context,
+                    contactId = statusInfo.matchedContactId,
+                    lookupKey = statusInfo.matchedLookupKey,
+                  )
+                  if (!opened) {
+                    Toast.makeText(context, "Unable to open Contacts app", Toast.LENGTH_SHORT).show()
+                  }
+                },
+                leadingIcon = { Icon(Icons.Outlined.OpenInNew, contentDescription = null) },
+                label = { Text("Open in Contacts", style = MaterialTheme.typography.labelSmall) },
+              )
+            }
           }
         }
 

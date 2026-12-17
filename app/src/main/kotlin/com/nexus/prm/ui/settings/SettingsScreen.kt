@@ -19,9 +19,11 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.outlined.Backup
 import androidx.compose.material.icons.outlined.ContactPage
+import androidx.compose.material.icons.outlined.Contacts
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Phone
 import androidx.compose.material.icons.outlined.Public
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -56,6 +58,9 @@ import com.nexus.prm.ui.theme.NexusFrostedStyle
 internal fun SettingsScreen(
   onBack: () -> Unit,
   onOpenBackups: () -> Unit,
+  bulkExportEnabled: Boolean = false,
+  onOpenExportToAndroidContacts: () -> Unit,
+  onOpenOptionalFeatures: () -> Unit,
   onOpenAppearance: () -> Unit,
   onOpenCallerId: () -> Unit,
   onOpenOwnerCard: () -> Unit,
@@ -66,6 +71,20 @@ internal fun SettingsScreen(
 
   SettingsPage(title = "Settings", onBack = onBack) {
     SettingsLink("Backups", "Backup, restore, and CSV export", Icons.Outlined.Backup, onOpenBackups)
+    if (bulkExportEnabled) {
+      SettingsLink(
+        "Export to Android Contacts",
+        "Selectively save profiles to your phone contacts",
+        Icons.Outlined.Contacts,
+        onOpenExportToAndroidContacts,
+      )
+    }
+    SettingsLink(
+      "Optional Features",
+      "Enable additional tools and advanced capabilities when you need them.",
+      Icons.Outlined.Tune,
+      onOpenOptionalFeatures,
+    )
     SettingsLink("Appearance", "Theme and accent colours", Icons.Outlined.Palette, onOpenAppearance)
     SettingsLink("Caller ID", "Incoming caller cards and permissions", Icons.Outlined.Phone, onOpenCallerId)
     SettingsLink("My contact card", "Share your own contact details", Icons.Outlined.ContactPage, onOpenOwnerCard)

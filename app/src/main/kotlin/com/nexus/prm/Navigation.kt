@@ -33,6 +33,8 @@ import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
+import com.nexus.prm.ui.export.AndroidContactsExportScreen
+import com.nexus.prm.ui.export.ExportHistoryScreen
 import com.nexus.prm.ui.groups.GroupsScreen
 import com.nexus.prm.ui.groups.ManageGroupMembersDialog
 import com.nexus.prm.ui.imports.AutoImportScreen
@@ -44,11 +46,21 @@ import com.nexus.prm.ui.people.PeopleScreen
 import com.nexus.prm.ui.people.PeopleViewModel
 import com.nexus.prm.ui.profile.PersonDetailScreen
 import com.nexus.prm.ui.profile.PersonEditScreen
+import com.nexus.prm.ui.settings.AdvancedDataManagementScreen
+import com.nexus.prm.ui.settings.AndroidContactsBulkExportConfigScreen
 import com.nexus.prm.ui.settings.AppearanceScreen
 import com.nexus.prm.ui.settings.BackupSettingsScreen
+import com.nexus.prm.ui.settings.CallerIdPlacementEditorScreen
 import com.nexus.prm.ui.settings.CallerIdSettingsScreen
+import com.nexus.prm.ui.settings.CallerIdTestSimulationScreen
+import com.nexus.prm.ui.settings.CreateRosterAiScreen
+import com.nexus.prm.ui.settings.CsvToRosterCreatorScreen
+import com.nexus.prm.ui.settings.DeveloperDiagnosticsScreen
+import com.nexus.prm.ui.settings.OptionalFeaturesScreen
 import com.nexus.prm.ui.settings.OwnerCardScreen
+import com.nexus.prm.ui.settings.RosterImportSettingsScreen
 import com.nexus.prm.ui.settings.SettingsScreen
+import com.nexus.prm.ui.settings.ValidateRosterScreen
 
 @Composable
 fun MainNavigation(
@@ -61,6 +73,11 @@ fun MainNavigation(
   val repository = app.directoryRepository
   val autoBackupManager = app.autoBackupManager
   val autoImportIgnoreStore = app.autoImportIgnoreStore
+  val optionalFeatureStore = app.optionalFeatureStore
+  val optionalFeatures by optionalFeatureStore.state.collectAsStateWithLifecycle()
+  val androidContactsGateway = app.androidContactsGateway
+  val androidExportHistoryStore = app.androidExportHistoryStore
+  val androidContactsExporter = app.androidContactsExporter
   val backStack = rememberNavBackStack(People)
   val peopleViewModel: PeopleViewModel = viewModel { PeopleViewModel(repository) }
   val peopleListState = rememberLazyListState()
@@ -150,7 +167,14 @@ fun MainNavigation(
             onImportContactsClick = { backStack.add(ContactImport) },
             onImportCsvClick = { backStack.add(CsvImport) },
             onImportVCardClick = { backStack.add(QuickImportReview(openFilePickerOnStart = true)) },
-            onImportRosterClick = { backStack.add(RosterImportRoute) },
+            showRosterImport = optionalFeatures.rosterImportEnabled,
+            onImportRosterClick = {
+              if (optionalFeatures.rosterImportEnabled) {
+                backStack.add(RosterImportRoute)
+              }
+            },
+            bulkExportEnabled = optionalFeatures.androidContactsBulkExportEnabled,
+            onExportToAndroidContacts = { ids -> backStack.add(AndroidContactsExportRoute(profileIds = ids)) },
             listState = peopleListState,
           )
         }
@@ -158,9 +182,14 @@ fun MainNavigation(
           PersonDetailScreen(
             profileId = key.profileId,
             repository = repository,
+            gateway = androidContactsGateway,
+            historyStore = androidExportHistoryStore,
             onBack = { backStack.removeLastOrNull() },
             onEdit = { id -> backStack.add(PersonEdit(profileId = id)) },
             onOpenProfile = { id -> backStack.add(PersonDetail(profileId = id)) },
+            onExportToAndroidContacts = { id ->
+              backStack.add(AndroidContactsExportRoute(profileIds = listOf(id)))
+            },
           )
         }
         entry<PersonEdit> { key ->
@@ -181,6 +210,9 @@ fun MainNavigation(
           SettingsScreen(
             onBack = { backStack.removeLastOrNull() },
             onOpenBackups = { backStack.add(BackupSettings) },
+            bulkExportEnabled = optionalFeatures.androidContactsBulkExportEnabled,
+            onOpenExportToAndroidContacts = { backStack.add(AndroidContactsExportRoute(profileIds = null)) },
+            onOpenOptionalFeatures = { backStack.add(OptionalFeaturesRoute) },
             onOpenAppearance = { backStack.add(AppearanceSettings) },
             onOpenCallerId = { backStack.add(CallerIdSettings) },
             onOpenOwnerCard = { backStack.add(OwnerCardRoute) },
@@ -197,7 +229,11 @@ fun MainNavigation(
           AppearanceScreen(onBack = { backStack.removeLastOrNull() })
         }
         entry<CallerIdSettings> {
-          CallerIdSettingsScreen(onBack = { backStack.removeLastOrNull() })
+          CallerIdSettingsScreen(
+            onBack = { backStack.removeLastOrNull() },
+            onOpenCardPlacement = { backStack.add(CallerIdPlacementEditorRoute) },
+            onOpenTestCallerId = { backStack.add(CallerIdTestSimulationRoute) },
+          )
         }
         entry<ContactImport> {
           ContactImportScreen(
@@ -223,6 +259,14 @@ fun MainNavigation(
         entry<RosterImportRoute> {
           RosterImportScreen(
             repository = repository,
+            rosterImportEnabled = optionalFeatures.rosterImportEnabled,
+            onOpenOptionalFeaturesSettings = {
+              backStack.removeLastOrNull()
+              backStack.add(RosterImportSettingsRoute)
+            },
+            onDisableRosterImport = {
+              optionalFeatureStore.setRosterImportEnabled(false)
+            },
             onBack = { backStack.removeLastOrNull() },
             onViewImportedContacts = { ids ->
               peopleViewModel.setTemporaryProfileIdsFilter(ids)
@@ -275,6 +319,8 @@ fun MainNavigation(
               viewModel = groupViewModel,
               onPersonClick = { id -> backStack.add(PersonDetail(profileId = id)) },
               onEditClick = { id -> backStack.add(PersonEdit(profileId = id)) },
+              bulkExportEnabled = optionalFeatures.androidContactsBulkExportEnabled,
+              onExportToAndroidContacts = { ids -> backStack.add(AndroidContactsExportRoute(profileIds = ids)) },
               group = group,
               onBack = { backStack.removeLastOrNull() },
               onManageMembers = { showMembersDialog = true },
@@ -301,6 +347,115 @@ fun MainNavigation(
           OwnerCardScreen(
             repository = repository,
             editing = true,
+            onBack = { backStack.removeLastOrNull() },
+          )
+        }
+        entry<AndroidContactsExportRoute> { key ->
+          AndroidContactsExportScreen(
+            repository = repository,
+            gateway = androidContactsGateway,
+            exporter = androidContactsExporter,
+            historyStore = androidExportHistoryStore,
+            initialProfileIds = key.profileIds,
+            bulkExportEnabled = optionalFeatures.androidContactsBulkExportEnabled,
+            onOpenOptionalFeatures = {
+              backStack.removeLastOrNull()
+              backStack.add(OptionalFeaturesRoute)
+            },
+            onBack = { backStack.removeLastOrNull() },
+            onOpenHistory = { backStack.add(ExportHistoryRoute) },
+          )
+        }
+        entry<ExportHistoryRoute> {
+          ExportHistoryScreen(
+            gateway = androidContactsGateway,
+            exporter = androidContactsExporter,
+            historyStore = androidExportHistoryStore,
+            onBack = { backStack.removeLastOrNull() },
+          )
+        }
+        entry<OptionalFeaturesRoute> {
+          OptionalFeaturesScreen(
+            optionalFeatureStore = optionalFeatureStore,
+            onBack = { backStack.removeLastOrNull() },
+            onOpenRosterImportSettings = { backStack.add(RosterImportSettingsRoute) },
+            onOpenCsvCreator = { backStack.add(CsvToRosterCreatorRoute) },
+            onOpenBulkExportConfig = { backStack.add(AndroidContactsBulkExportConfigRoute) },
+            onOpenAdvancedData = { backStack.add(AdvancedDataManagementRoute) },
+            onOpenDiagnostics = { backStack.add(DeveloperDiagnosticsRoute) },
+          )
+        }
+        entry<RosterImportSettingsRoute> {
+          RosterImportSettingsScreen(
+            optionalFeatureStore = optionalFeatureStore,
+            onBack = { backStack.removeLastOrNull() },
+            onOpenImportRoster = { backStack.add(RosterImportRoute) },
+            onOpenValidateRoster = { backStack.add(ValidateRosterRoute) },
+            onOpenCreateUsingAi = { backStack.add(CreateRosterAiRoute) },
+            onOpenCreateFromCsv = { backStack.add(CsvToRosterCreatorRoute) },
+          )
+        }
+        entry<CreateRosterAiRoute> {
+          CreateRosterAiScreen(onBack = { backStack.removeLastOrNull() })
+        }
+        entry<CsvToRosterCreatorRoute> {
+          CsvToRosterCreatorScreen(
+            optionalFeatureStore = optionalFeatureStore,
+            onBack = { backStack.removeLastOrNull() },
+            onOpenImportRoster = { backStack.add(RosterImportRoute) },
+            onOpenOptionalFeatures = {
+              backStack.removeLastOrNull()
+              backStack.add(OptionalFeaturesRoute)
+            },
+          )
+        }
+        entry<ValidateRosterRoute> {
+          ValidateRosterScreen(
+            repository = repository,
+            optionalFeatureStore = optionalFeatureStore,
+            onBack = { backStack.removeLastOrNull() },
+            onContinueToImport = { backStack.add(RosterImportRoute) },
+          )
+        }
+        entry<AndroidContactsBulkExportConfigRoute> {
+          AndroidContactsBulkExportConfigScreen(
+            optionalFeatureStore = optionalFeatureStore,
+            onBack = { backStack.removeLastOrNull() },
+            onOpenBulkExport = { backStack.add(AndroidContactsExportRoute(profileIds = null)) },
+            onOpenExportHistory = { backStack.add(ExportHistoryRoute) },
+          )
+        }
+        entry<AdvancedDataManagementRoute> {
+          AdvancedDataManagementScreen(
+            repository = repository,
+            optionalFeatureStore = optionalFeatureStore,
+            onBack = { backStack.removeLastOrNull() },
+            onOpenProfile = { id -> backStack.add(PersonDetail(profileId = id)) },
+            onOpenOptionalFeatures = {
+              backStack.removeLastOrNull()
+              backStack.add(OptionalFeaturesRoute)
+            },
+          )
+        }
+        entry<DeveloperDiagnosticsRoute> {
+          DeveloperDiagnosticsScreen(
+            repository = repository,
+            autoBackupManager = autoBackupManager,
+            optionalFeatureStore = optionalFeatureStore,
+            onBack = { backStack.removeLastOrNull() },
+            onOpenOptionalFeatures = {
+              backStack.removeLastOrNull()
+              backStack.add(OptionalFeaturesRoute)
+            },
+          )
+        }
+        entry<CallerIdPlacementEditorRoute> {
+          CallerIdPlacementEditorScreen(
+            onBack = { backStack.removeLastOrNull() },
+          )
+        }
+        entry<CallerIdTestSimulationRoute> {
+          CallerIdTestSimulationScreen(
             onBack = { backStack.removeLastOrNull() },
           )
         }

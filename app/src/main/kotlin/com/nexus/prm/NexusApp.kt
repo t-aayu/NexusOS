@@ -6,7 +6,14 @@ import com.nexus.prm.data.AutoImportIgnoreStore
 import com.nexus.prm.data.DirectoryRepository
 import com.nexus.prm.data.KeystoreStorageCrypto
 import com.nexus.prm.data.LocalDirectoryRepository
+import com.nexus.prm.data.OptionalFeatureStore
 import com.nexus.prm.data.SharedPreferencesAutoImportIgnoreStore
+import com.nexus.prm.data.SharedPreferencesOptionalFeatureStore
+import com.nexus.prm.data.export.AndroidContactsExporter
+import com.nexus.prm.data.export.AndroidContactsGateway
+import com.nexus.prm.data.export.AndroidContactsProviderGateway
+import com.nexus.prm.data.export.AndroidExportHistoryStore
+import com.nexus.prm.data.export.SharedPreferencesExportHistoryStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -34,5 +41,25 @@ class NexusApp : Application() {
 
   val autoImportIgnoreStore: AutoImportIgnoreStore by lazy {
     SharedPreferencesAutoImportIgnoreStore(applicationContext)
+  }
+
+  val optionalFeatureStore: OptionalFeatureStore by lazy {
+    SharedPreferencesOptionalFeatureStore(applicationContext)
+  }
+
+  val androidExportHistoryStore: AndroidExportHistoryStore by lazy {
+    SharedPreferencesExportHistoryStore(applicationContext)
+  }
+
+  val androidContactsGateway: AndroidContactsGateway by lazy {
+    AndroidContactsProviderGateway(applicationContext)
+  }
+
+  val androidContactsExporter: AndroidContactsExporter by lazy {
+    AndroidContactsExporter(
+      repository = directoryRepository,
+      gateway = androidContactsGateway,
+      historyStore = androidExportHistoryStore,
+    )
   }
 }

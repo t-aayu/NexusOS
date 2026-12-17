@@ -41,3 +41,27 @@ import kotlinx.serialization.Serializable
 @Serializable data object OwnerCardEditRoute : NavKey
 
 @Serializable data class GroupMembers(val groupId: String) : NavKey
+
+@Serializable data class AndroidContactsExportRoute(val profileIds: List<String>? = null) : NavKey
+
+@Serializable data object ExportHistoryRoute : NavKey
+
+@Serializable data object OptionalFeaturesRoute : NavKey
+
+@Serializable data object RosterImportSettingsRoute : NavKey
+
+@Serializable data object CreateRosterAiRoute : NavKey
+
+@Serializable data object CsvToRosterCreatorRoute : NavKey
+
+@Serializable data object ValidateRosterRoute : NavKey
+
+@Serializable data object AndroidContactsBulkExportConfigRoute : NavKey
+
+@Serializable data object AdvancedDataManagementRoute : NavKey
+
+@Serializable data object DeveloperDiagnosticsRoute : NavKey
+
+@Serializable data object CallerIdPlacementEditorRoute : NavKey
+
+@Serializable data object CallerIdTestSimulationRoute : NavKey

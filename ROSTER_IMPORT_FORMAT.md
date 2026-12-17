@@ -89,3 +89,13 @@ Unknown optional JSON fields are ignored gracefully.
 - Existing personal notes (`whereWeMet`, `otherDetails`), posting history, introductions, favourites, internal IDs, creation dates, labels, primary number preferences, and existing profile photos are preserved by default.
 - Before committing any changes, NexusOS creates and verifies an encrypted pre-import safety backup in `filesDir/safety_backups/` (separate from daily automatic backup retention).
 - Re-importing the same archive is idempotent (`Your directory is already up to date.`).
+
+## 5. Optional Feature Toggle & Creation Utilities
+
+- Roster Import is managed under **Settings → Optional Features → Roster Import** and is **disabled by default** to keep the everyday import menu clean. Disabling it never removes previously imported contacts, photos, or ranks.
+- The same screen provides built-in offline utilities sharing this exact schema version `1`:
+  - Downloadable JSON template (`NexusOS_Roster_Template.json`), CSV template (`NexusOS_Roster_Template.csv`), and synthetic sample ZIP (`NexusOS_Sample_Roster.zip`).
+  - Offline AI extraction prompt generator (**Create using AI**).
+  - Offline **Create from CSV and photographs** ZIP builder.
+  - Standalone **Validate roster without importing** checker.
+- See [ROSTER_CREATION_GUIDE.md](ROSTER_CREATION_GUIDE.md) for step-by-step instructions.

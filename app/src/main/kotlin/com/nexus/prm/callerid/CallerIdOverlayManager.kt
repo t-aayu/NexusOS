@@ -100,6 +100,7 @@ object CallerIdOverlayManager {
   private const val CHANNEL_ID = "nexus_caller_id"
   private const val NOTIFICATION_ID = 4107
   private const val AUTO_DISMISS_MS = 35_000L
+  private const val TEST_OVERLAY_AUTO_DISMISS_MS = 10_000L
 
   private val mainHandler = Handler(Looper.getMainLooper())
   private var currentView: View? = null
@@ -117,15 +118,106 @@ object CallerIdOverlayManager {
     mainHandler.post {
       dismiss(appContext)
       if (Settings.canDrawOverlays(appContext)) {
-        val shown = showOverlayWindow(appContext, profile.id, name, subtitle, tags)
-        if (!shown) {
+        val shown = showOverlayWindow(appContext, profile.id, name, subtitle, tags, isTestPreview = false)
+        if (shown) {
+          CallerIdPlacementPreferences.recordLastPresentationResult(appContext, "Overlay displayed")
+        } else {
+          CallerIdPlacementPreferences.recordLastPresentationResult(appContext, "Notification fallback")
           showNotificationFallback(appContext, profile.id, name, subtitle)
         }
       } else {
+        CallerIdPlacementPreferences.recordLastPresentationResult(appContext, "Notification fallback")
         showNotificationFallback(appContext, profile.id, name, subtitle)
       }
       registerCallEndListener(appContext)
       scheduleAutoDismiss(appContext)
+    }
+  }
+
+  /**
+   * Displays a short-lived (10s) fictional Caller ID overlay at the user's saved placement.
+   * Never initiates a phone call or modifies any contact.
+   */
+  fun showTestPreviewOverlay(
+    context: Context,
+    name: String,
+    subtitle: String,
+    tags: List<String>,
+  ) {
+    val appContext = context.applicationContext
+    mainHandler.post {
+      dismiss(appContext)
+      if (Settings.canDrawOverlays(appContext)) {
+        val shown = showOverlayWindow(appContext, profileId = null, name = name, subtitle = subtitle, tags = tags, isTestPreview = true)
+        if (shown) {
+          CallerIdPlacementPreferences.recordLastPresentationResult(appContext, "Live test overlay")
+          val runnable = Runnable { dismiss(appContext) }
+          autoDismissRunnable = runnable
+          mainHandler.postDelayed(runnable, TEST_OVERLAY_AUTO_DISMISS_MS)
+        }
+      }
+    }
+  }
+
+  /**
+   * Shared styling and data-binding helper used by both live incoming-call overlays
+   * and the in-app Placement Editor / Test Simulation so appearance is identical.
+   */
+  fun bindCallerIdCardView(
+    context: Context,
+    root: View,
+    name: String,
+    subtitle: String,
+    tags: List<String>,
+    cardWidthPx: Int,
+    onDismissClick: (() -> Unit)?,
+  ) {
+    val density = context.resources.displayMetrics.density
+    val systemDark = (
+      context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+      ) == Configuration.UI_MODE_NIGHT_YES
+    val scheme = resolveNexusColorScheme(
+      context = context,
+      themeMode = systemCallerCardThemeMode(systemDark),
+      accentChoice = AccentChoice.SLATE_BLUE,
+      systemDark = systemDark,
+    )
+    (root.background as? GradientDrawable)?.apply {
+      setColor(ColorUtils.setAlphaComponent(scheme.surfaceContainerLow.toArgb(), CARD_SURFACE_ALPHA))
+      val strokePx = (1f * density).toInt().coerceAtLeast(1)
+      setStroke(strokePx, ColorUtils.setAlphaComponent(scheme.outlineVariant.toArgb(), 0xCC))
+    }
+    root.findViewById<TextView>(R.id.caller_id_brand)?.setTextColor(scheme.primary.toArgb())
+    root.findViewById<TextView>(R.id.caller_id_name).apply {
+      text = name
+      setTextColor(scheme.onSurface.toArgb())
+    }
+    val subView = root.findViewById<TextView>(R.id.caller_id_subtitle)
+    if (subtitle.isNotEmpty()) {
+      subView.visibility = View.VISIBLE
+      subView.text = subtitle
+      subView.setTextColor(scheme.onSurfaceVariant.toArgb())
+    } else {
+      subView.visibility = View.GONE
+    }
+    val tagsRow = root.findViewById<LinearLayout>(R.id.caller_id_tags_row)
+    populateTagChips(
+      context = context,
+      tagsRow = tagsRow,
+      tags = tags,
+      maxRowWidthPx = (cardWidthPx - (28f * density).roundToInt()).coerceAtLeast(0),
+      chipBgColor = scheme.primaryContainer.toArgb(),
+      chipTextColor = scheme.onPrimaryContainer.toArgb(),
+      density = density,
+    )
+    root.findViewById<TextView>(R.id.caller_id_dismiss).apply {
+      setTextColor(scheme.onSurface.toArgb())
+      if (onDismissClick != null) {
+        setOnClickListener { onDismissClick() }
+      } else {
+        setOnClickListener(null)
+        isClickable = false
+      }
     }
   }
 
@@ -175,43 +267,16 @@ object CallerIdOverlayManager {
 
   private fun showOverlayWindow(
     context: Context,
-    profileId: String,
+    profileId: String?,
     name: String,
     subtitle: String,
     tags: List<String>,
+    isTestPreview: Boolean,
   ): Boolean {
     return runCatching {
       val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
       val root = LayoutInflater.from(context).inflate(R.layout.view_caller_id_card, null)
       val density = context.resources.displayMetrics.density
-
-      val systemDark = (
-        context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
-        ) == Configuration.UI_MODE_NIGHT_YES
-      val scheme = resolveNexusColorScheme(
-        context = context,
-        themeMode = systemCallerCardThemeMode(systemDark),
-        accentChoice = AccentChoice.SLATE_BLUE,
-        systemDark = systemDark,
-      )
-      (root.background as? GradientDrawable)?.apply {
-        setColor(ColorUtils.setAlphaComponent(scheme.surfaceContainerLow.toArgb(), CARD_SURFACE_ALPHA))
-        val strokePx = (1f * density).toInt().coerceAtLeast(1)
-        setStroke(strokePx, ColorUtils.setAlphaComponent(scheme.outlineVariant.toArgb(), 0xCC))
-      }
-      root.findViewById<TextView>(R.id.caller_id_brand)?.setTextColor(scheme.primary.toArgb())
-      root.findViewById<TextView>(R.id.caller_id_name).apply {
-        text = name
-        setTextColor(scheme.onSurface.toArgb())
-      }
-      val subView = root.findViewById<TextView>(R.id.caller_id_subtitle)
-      if (subtitle.isNotEmpty()) {
-        subView.visibility = View.VISIBLE
-        subView.text = subtitle
-        subView.setTextColor(scheme.onSurfaceVariant.toArgb())
-      } else {
-        subView.visibility = View.GONE
-      }
 
       val windowType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
         WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -251,19 +316,42 @@ object CallerIdOverlayManager {
       val horizontalMarginPx = (CARD_HORIZONTAL_MARGIN_DP * density).roundToInt()
       val verticalMarginPx = (8f * density).roundToInt()
 
-      val tagsRow = root.findViewById<LinearLayout>(R.id.caller_id_tags_row)
-      populateTagChips(
+      bindCallerIdCardView(
         context = context,
-        tagsRow = tagsRow,
+        root = root,
+        name = name,
+        subtitle = subtitle,
         tags = tags,
-        maxRowWidthPx = (cardWidthPx - (28f * density).roundToInt()).coerceAtLeast(0),
-        chipBgColor = scheme.primaryContainer.toArgb(),
-        chipTextColor = scheme.onPrimaryContainer.toArgb(),
-        density = density,
+        cardWidthPx = cardWidthPx,
+        onDismissClick = { dismiss(context) },
       )
 
-      val initialX = usableLeft + ((usableWidthPx - cardWidthPx) / 2).coerceAtLeast(0)
-      val initialY = maxOf(baseTopPx, usableTop + verticalMarginPx)
+      // Measure actual card height so saved normalized placement never clips off-screen
+      root.measure(
+        View.MeasureSpec.makeMeasureSpec(cardWidthPx, View.MeasureSpec.EXACTLY),
+        View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+      )
+      val measuredHeightPx = root.measuredHeight.takeIf { it > 0 } ?: (120f * density).roundToInt()
+
+      val isLandscape = context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+      val savedConfig = CallerIdPlacementPreferences.loadConfig(context)
+      val savedPlacement = CallerIdPlacementMath.resolveForOrientation(savedConfig, isLandscape)
+
+      val (initialX, initialY) = if (savedPlacement != null) {
+        CallerIdPlacementMath.toPixelCoordinates(
+          placement = savedPlacement,
+          safeLeft = usableLeft + horizontalMarginPx,
+          safeTop = usableTop + verticalMarginPx,
+          safeRight = (usableRight - horizontalMarginPx).coerceAtLeast(usableLeft + horizontalMarginPx),
+          safeBottom = (usableBottom - verticalMarginPx).coerceAtLeast(usableTop + verticalMarginPx),
+          cardWidth = cardWidthPx,
+          cardHeight = measuredHeightPx,
+        )
+      } else {
+        val defaultX = usableLeft + ((usableWidthPx - cardWidthPx) / 2).coerceAtLeast(0)
+        val defaultY = maxOf(baseTopPx, usableTop + verticalMarginPx)
+        defaultX to defaultY
+      }
 
       val params = WindowManager.LayoutParams(
         cardWidthPx,
@@ -275,11 +363,6 @@ object CallerIdOverlayManager {
         gravity = Gravity.TOP or Gravity.LEFT
         x = initialX
         y = initialY
-      }
-
-      root.findViewById<TextView>(R.id.caller_id_dismiss).apply {
-        setTextColor(scheme.onSurface.toArgb())
-        setOnClickListener { dismiss(context) }
       }
 
       val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
@@ -326,7 +409,7 @@ object CallerIdOverlayManager {
             true
           }
           MotionEvent.ACTION_UP -> {
-            if (!isDragging) {
+            if (!isDragging && !isTestPreview && profileId != null) {
               onCardTapped(context, profileId)
             }
             isDragging = false

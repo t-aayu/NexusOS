@@ -34,6 +34,8 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.outlined.CheckBox
+import androidx.compose.material.icons.outlined.Contacts
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Settings
@@ -43,6 +45,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -96,7 +99,10 @@ fun PeopleScreen(
   onImportContactsClick: (() -> Unit)? = null,
   onImportCsvClick: (() -> Unit)? = null,
   onImportVCardClick: (() -> Unit)? = null,
+  showRosterImport: Boolean = false,
   onImportRosterClick: (() -> Unit)? = null,
+  bulkExportEnabled: Boolean = false,
+  onExportToAndroidContacts: ((List<String>) -> Unit)? = null,
   modifier: Modifier = Modifier,
   listState: LazyListState = rememberLazyListState(),
   group: ContactGroup? = null,
@@ -107,6 +113,8 @@ fun PeopleScreen(
   var showFilters by rememberSaveable { mutableStateOf(false) }
   var showImportSources by rememberSaveable { mutableStateOf(false) }
   var pendingDeleteProfile by remember { mutableStateOf<PersonProfile?>(null) }
+  var selectionMode by remember { mutableStateOf(false) }
+  var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
   val filterCount = listOf(
     uiState.filter.favouritesOnly,
@@ -120,45 +128,89 @@ fun PeopleScreen(
     modifier = modifier.fillMaxSize(),
     containerColor = MaterialTheme.colorScheme.background,
     topBar = {
-      TopAppBar(
-        colors = NexusFrostedStyle.topAppBarColors(),
-        title = {
-          Column {
-            Text(group?.name ?: "People", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (uiState.totalCount > 0) {
-              Text(
-                text = "${uiState.visibleProfiles.size} of ${uiState.totalCount}",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-              )
+      if (selectionMode) {
+        TopAppBar(
+          colors = NexusFrostedStyle.topAppBarColors(),
+          title = {
+            Text(
+              "${selectedIds.size} selected",
+              fontWeight = FontWeight.SemiBold,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          },
+          navigationIcon = {
+            IconButton(
+              onClick = {
+                selectionMode = false
+                selectedIds = emptySet()
+              },
+            ) {
+              Icon(Icons.Filled.Close, contentDescription = "Exit selection")
             }
-          }
-        },
-        navigationIcon = {
-          onBack?.let { back ->
-            IconButton(onClick = back) {
-              Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+          },
+          actions = {
+            TextButton(
+              onClick = {
+                selectedIds = uiState.visibleProfiles.map { it.id }.toSet()
+              },
+            ) { Text("All") }
+            TextButton(
+              onClick = { selectedIds = emptySet() },
+              enabled = selectedIds.isNotEmpty(),
+            ) { Text("Clear") }
+            TextButton(
+              onClick = {
+                val ids = selectedIds.toList()
+                selectionMode = false
+                selectedIds = emptySet()
+                onExportToAndroidContacts?.invoke(ids)
+              },
+              enabled = selectedIds.isNotEmpty() && onExportToAndroidContacts != null,
+            ) { Text("Export") }
+          },
+        )
+      } else {
+        TopAppBar(
+          colors = NexusFrostedStyle.topAppBarColors(),
+          title = {
+            Column {
+              Text(group?.name ?: "People", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+              if (uiState.totalCount > 0) {
+                Text(
+                  text = "${uiState.visibleProfiles.size} of ${uiState.totalCount}",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
             }
-          }
-        },
-        actions = {
-          if (onAutoImportClick != null) {
-            TextButton(onClick = onAutoImportClick) { Text("Auto Import") }
-          }
-          if (onImportContactsClick != null) {
-            TextButton(onClick = { showImportSources = true }) { Text("Import") }
-          }
-          if (onSettingsClick != null) {
-            IconButton(onClick = onSettingsClick) {
-              Icon(
-                imageVector = Icons.Outlined.Settings,
-                contentDescription = "Settings",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-              )
+          },
+          navigationIcon = {
+            onBack?.let { back ->
+              IconButton(onClick = back) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+              }
             }
-          }
-        },
-      )
+          },
+          actions = {
+            if (onAutoImportClick != null) {
+              TextButton(onClick = onAutoImportClick) { Text("Auto Import") }
+            }
+            if (onImportContactsClick != null) {
+              TextButton(onClick = { showImportSources = true }) { Text("Import") }
+            }
+            if (onSettingsClick != null) {
+              IconButton(onClick = onSettingsClick) {
+                Icon(
+                  imageVector = Icons.Outlined.Settings,
+                  contentDescription = "Settings",
+                  tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+            }
+          },
+        )
+      }
     },
     floatingActionButton = {
       if (onAddClick != null) ExtendedFloatingActionButton(
@@ -300,7 +352,27 @@ fun PeopleScreen(
               profile = profile,
               matchReason = matchReason,
               loadPhotoBytes = viewModel::loadPhotoBytes,
-              onClick = { onPersonClick(profile.id) },
+              selectionMode = selectionMode,
+              isSelected = profile.id in selectedIds,
+              onToggleSelect = {
+                selectedIds = if (profile.id in selectedIds) selectedIds - profile.id else selectedIds + profile.id
+              },
+              onStartSelection = if (bulkExportEnabled) {
+                {
+                  selectionMode = true
+                  selectedIds = selectedIds + profile.id
+                }
+              } else null,
+              onExportSingle = if (onExportToAndroidContacts != null) {
+                { onExportToAndroidContacts(listOf(profile.id)) }
+              } else null,
+              onClick = {
+                if (selectionMode) {
+                  selectedIds = if (profile.id in selectedIds) selectedIds - profile.id else selectedIds + profile.id
+                } else {
+                  onPersonClick(profile.id)
+                }
+              },
               onEdit = { onEditClick(profile.id) },
               onShareContact = { ContactShareHelper.shareContact(context, profile) },
               onDelete = { pendingDeleteProfile = profile },
@@ -327,6 +399,7 @@ fun PeopleScreen(
         showImportSources = false
         onImportVCardClick()
       },
+      showRosterImport = showRosterImport,
       onRoster = {
         showImportSources = false
         onImportRosterClick?.invoke()
@@ -356,11 +429,25 @@ fun PeopleScreen(
         Row(
           modifier = Modifier.fillMaxWidth().padding(16.dp),
           horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
         ) {
           TextButton(onClick = viewModel::clearDirectoryFilters, enabled = filterCount > 0) {
             Text("Reset filters")
           }
-          Button(onClick = { showFilters = false }) { Text("Done") }
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (bulkExportEnabled && onExportToAndroidContacts != null && uiState.visibleProfiles.isNotEmpty()) {
+              OutlinedButton(
+                onClick = {
+                  val ids = uiState.visibleProfiles.map { it.id }
+                  showFilters = false
+                  onExportToAndroidContacts(ids)
+                },
+              ) {
+                Text("Export (${uiState.visibleProfiles.size})")
+              }
+            }
+            Button(onClick = { showFilters = false }) { Text("Done") }
+          }
         }
       }
     }
@@ -582,6 +669,11 @@ private fun PersonListCard(
   profile: PersonProfile,
   matchReason: String?,
   loadPhotoBytes: suspend (String) -> ByteArray?,
+  selectionMode: Boolean = false,
+  isSelected: Boolean = false,
+  onToggleSelect: () -> Unit = {},
+  onStartSelection: (() -> Unit)? = null,
+  onExportSingle: (() -> Unit)? = null,
   onClick: () -> Unit,
   onEdit: () -> Unit,
   onShareContact: () -> Unit,
@@ -597,7 +689,9 @@ private fun PersonListCard(
         .combinedClickable(
           onClick = onClick,
           onLongClickLabel = "More person actions",
-          onLongClick = { menuExpanded = true },
+          onLongClick = {
+            if (selectionMode) onToggleSelect() else menuExpanded = true
+          },
         ),
       shape = RoundedCornerShape(12.dp),
       colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
@@ -608,6 +702,13 @@ private fun PersonListCard(
           .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
       ) {
+        if (selectionMode) {
+          Checkbox(
+            checked = isSelected,
+            onCheckedChange = { onToggleSelect() },
+          )
+          Spacer(modifier = Modifier.width(4.dp))
+        }
         ProfileAvatar(
           name = profile.name,
           photoFileName = profile.photoFileName,
@@ -680,6 +781,26 @@ private fun PersonListCard(
           onShareContact()
         },
       )
+      if (onExportSingle != null) {
+        DropdownMenuItem(
+          text = { Text("Save to Android Contacts") },
+          leadingIcon = { Icon(Icons.Outlined.Contacts, contentDescription = null) },
+          onClick = {
+            menuExpanded = false
+            onExportSingle()
+          },
+        )
+        if (onStartSelection != null) {
+          DropdownMenuItem(
+            text = { Text("Select multiple") },
+            leadingIcon = { Icon(Icons.Outlined.CheckBox, contentDescription = null) },
+            onClick = {
+              menuExpanded = false
+              onStartSelection()
+            },
+          )
+        }
+      }
       DropdownMenuItem(
         text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
         leadingIcon = {

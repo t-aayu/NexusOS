@@ -134,6 +134,9 @@ fun RosterImportScreen(
   repository: DirectoryRepository,
   onBack: () -> Unit,
   onViewImportedContacts: (List<String>) -> Unit,
+  rosterImportEnabled: Boolean = true,
+  onOpenOptionalFeaturesSettings: () -> Unit = {},
+  onDisableRosterImport: (() -> Unit)? = null,
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
@@ -444,7 +447,43 @@ fun RosterImportScreen(
     },
   ) { innerPadding ->
     val summary = completionSummary
-    if (summary != null) {
+    if (!rosterImportEnabled && summary == null) {
+      Column(
+        modifier = Modifier
+          .fillMaxSize()
+          .padding(innerPadding)
+          .padding(24.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+      ) {
+        Icon(
+          imageVector = Icons.Filled.Info,
+          contentDescription = null,
+          modifier = Modifier.size(52.dp),
+          tint = MaterialTheme.colorScheme.primary,
+        )
+        Spacer(Modifier.height(16.dp))
+        Text(
+          text = "Roster Import is disabled",
+          style = MaterialTheme.typography.headlineSmall,
+          fontWeight = FontWeight.SemiBold,
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+          text = "Roster Import is disabled. You can enable it in Settings \u2192 Optional Features.",
+          style = MaterialTheme.typography.bodyMedium,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(20.dp))
+        Button(onClick = onOpenOptionalFeaturesSettings, modifier = Modifier.fillMaxWidth()) {
+          Text("Open Settings")
+        }
+        Spacer(Modifier.height(8.dp))
+        OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) {
+          Text("Back")
+        }
+      }
+    } else if (summary != null) {
       RosterCompletionContent(
         summary = summary,
         modifier = Modifier
@@ -453,6 +492,7 @@ fun RosterImportScreen(
         onViewImported = { onViewImportedContacts(summary.importedProfileIds) },
         onReviewSkipped = { showSkippedDialog = true },
         onViewIssues = { showIssuesDialog = true },
+        onDisableRosterImport = onDisableRosterImport,
         onDone = onBack,
       )
     } else if (isWorking) {
@@ -1716,8 +1756,10 @@ private fun RosterCompletionContent(
   onViewImported: () -> Unit,
   onReviewSkipped: () -> Unit,
   onViewIssues: () -> Unit,
+  onDisableRosterImport: (() -> Unit)? = null,
   onDone: () -> Unit,
 ) {
+  var disabledNow by remember { mutableStateOf(false) }
   Column(
     modifier = modifier
       .verticalScroll(rememberScrollState())
@@ -1774,6 +1816,39 @@ private fun RosterCompletionContent(
     if (summary.issueMessages.isNotEmpty()) {
       OutlinedButton(onClick = onViewIssues, modifier = Modifier.fillMaxWidth()) {
         Text("View import issues (${summary.issueMessages.size})")
+      }
+    }
+    if (onDisableRosterImport != null) {
+      Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+      ) {
+        Column(
+          modifier = Modifier.padding(14.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Text(
+            text = if (disabledNow) {
+              "Roster Import has been hidden from your regular import menu. Your imported contacts remain safely in NexusOS."
+            } else {
+              "Finished importing? You can hide Roster Import from your regular import menu in Settings."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          if (!disabledNow) {
+            OutlinedButton(
+              onClick = {
+                onDisableRosterImport()
+                disabledNow = true
+              },
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Text("Disable Roster Import")
+            }
+          }
+        }
       }
     }
     OutlinedButton(onClick = onDone, modifier = Modifier.fillMaxWidth()) {

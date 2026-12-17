@@ -34,16 +34,22 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.nexus.prm.callerid.CallerIdPlacementPreferences
 import com.nexus.prm.callerid.CallerIdPreferences
 import com.nexus.prm.callerid.CallerIdStatus
 import com.nexus.prm.ui.theme.NexusFrostedStyle
 import kotlinx.coroutines.launch
 
 @Composable
-internal fun CallerIdSettingsScreen(onBack: () -> Unit) {
+internal fun CallerIdSettingsScreen(
+  onBack: () -> Unit,
+  onOpenCardPlacement: () -> Unit = {},
+  onOpenTestCallerId: () -> Unit = {},
+) {
   val context = LocalContext.current
   var statusMessage by remember { mutableStateOf<String?>(null) }
   var errorMessage by remember { mutableStateOf<String?>(null) }
+  var placementSummary by remember { mutableStateOf(CallerIdPlacementPreferences.formatSummary(context)) }
 
   val lifecycleOwner = LocalLifecycleOwner.current
   var callerIdEnabled by remember { mutableStateOf(CallerIdPreferences.isEnabled(context)) }
@@ -75,6 +81,7 @@ internal fun CallerIdSettingsScreen(onBack: () -> Unit) {
     hasContactsPermission =
       ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
     hasOverlayPermission = AndroidSettings.canDrawOverlays(context)
+    placementSummary = CallerIdPlacementPreferences.formatSummary(context)
   }
 
   DisposableEffect(lifecycleOwner) {
@@ -111,6 +118,7 @@ internal fun CallerIdSettingsScreen(onBack: () -> Unit) {
     contract = ActivityResultContracts.StartActivityForResult(),
   ) {
     hasOverlayPermission = AndroidSettings.canDrawOverlays(context)
+    placementSummary = CallerIdPlacementPreferences.formatSummary(context)
   }
 
   val notificationListenerLauncher = rememberLauncherForActivityResult(
@@ -353,6 +361,66 @@ internal fun CallerIdSettingsScreen(onBack: () -> Unit) {
             modifier = Modifier.fillMaxWidth(),
           ) {
             Text("Allow floating card over call screen")
+          }
+        }
+      }
+    }
+
+    // Card Placement configuration card (always usable even if Caller ID is off or permissions not yet granted)
+    Card(
+      modifier = Modifier.fillMaxWidth(),
+      shape = RoundedCornerShape(16.dp),
+      border = NexusFrostedStyle.borderStroke(MaterialTheme.colorScheme),
+      colors = NexusFrostedStyle.cardColors(),
+    ) {
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        Text(
+          text = "Card Placement",
+          style = MaterialTheme.typography.titleMedium,
+          fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+          text = "Choose where the Nexus Caller ID card appears during incoming calls.",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+          text = "Current position: $placementSummary",
+          style = MaterialTheme.typography.bodySmall,
+          fontWeight = FontWeight.Medium,
+          color = MaterialTheme.colorScheme.primary,
+        )
+        OutlinedButton(
+          onClick = onOpenCardPlacement,
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Text("Adjust placement")
+        }
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          OutlinedButton(
+            onClick = onOpenTestCallerId,
+            modifier = Modifier.weight(1f),
+          ) {
+            Text("Test Caller ID")
+          }
+          OutlinedButton(
+            onClick = {
+              CallerIdPlacementPreferences.resetAll(context)
+              placementSummary = CallerIdPlacementPreferences.formatSummary(context)
+              statusMessage = "Caller ID placement reset to default."
+              errorMessage = null
+            },
+            modifier = Modifier.weight(1f),
+          ) {
+            Text("Reset to default")
           }
         }
       }

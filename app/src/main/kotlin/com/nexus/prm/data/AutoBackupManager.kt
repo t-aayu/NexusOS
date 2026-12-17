@@ -392,6 +392,32 @@ class AutoBackupManager(
     }
   }
 
+  data class AutoBackupDiagnosticsSummary(
+    val enabled: Boolean,
+    val lastSuccessEpochMs: Long?,
+    val lastFailureCategory: String?,
+    val destinationConfigured: Boolean,
+    val retainedCount: Int,
+  )
+
+  fun getStatusSummary(): AutoBackupDiagnosticsSummary {
+    val cur = settings.value
+    val failureCategory = cur.lastFailureMessage?.trim()?.takeIf { it.isNotEmpty() }?.let { msg ->
+      when {
+        msg.contains("permission", ignoreCase = true) || msg.contains("access", ignoreCase = true) -> "Destination access required"
+        msg.contains("password", ignoreCase = true) -> "Password not configured"
+        else -> "Backup error"
+      }
+    }
+    return AutoBackupDiagnosticsSummary(
+      enabled = cur.enabled,
+      lastSuccessEpochMs = cur.lastSuccessEpochMs,
+      lastFailureCategory = failureCategory,
+      destinationConfigured = !cur.destinationTreeUri.isNullOrBlank(),
+      retainedCount = cur.retentionCount,
+    )
+  }
+
   companion object {
     private const val WORK_NAME = "nexus_daily_auto_backup"
   }
