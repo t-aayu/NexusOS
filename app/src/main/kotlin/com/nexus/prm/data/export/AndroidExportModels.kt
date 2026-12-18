@@ -144,6 +144,7 @@ data class ExportPreviewItem(
   val action: ExportItemAction = ExportItemAction.SKIP,
   val targetRawContactId: Long? = null,
   val fieldChoices: Map<ExportConflictField, ExportFieldChoice> = emptyMap(),
+  val customDisplayName: String? = null,
   val separateExportConfirmed: Boolean = false,
   val fingerprint: String = "",
 ) {

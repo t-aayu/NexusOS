@@ -473,13 +473,18 @@ object RosterImportEngine {
           val targetId = item.targetProfileId ?: item.matchedProfile?.id ?: continue
           val latestExisting = latestById[targetId]?.migrateLegacyTrainingFieldsToOtherDetails() ?: continue
 
-          val merged = mergeIntoExistingProfile(
+          val mergedBase = mergeIntoExistingProfile(
             existing = latestExisting,
             incoming = effectiveIncoming,
             fieldChoices = item.fieldChoices,
             bulkOptions = bulkOptions,
             allProfiles = latestProfiles,
           )
+          val merged = if (!item.customName.isNullOrBlank()) {
+            mergedBase.copy(name = item.customName.trim())
+          } else {
+            mergedBase
+          }
 
           val existingHasPhoto = !latestExisting.photoFileName.isNullOrBlank()
           val incomingPhotoFile = if (bulkOptions.importPhotos && item.incoming.photoStatus == RosterPhotoStatus.AVAILABLE) {

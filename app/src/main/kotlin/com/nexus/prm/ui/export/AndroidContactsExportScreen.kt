@@ -857,6 +857,21 @@ fun AndroidContactsExportScreen(
                     )
                     AssistChip(
                       onClick = {
+                        previewItems = previewItems.map { item ->
+                          if (item.classification == ExportClassification.CONFLICT && item.matchedRawContact != null) {
+                            item.copy(
+                              fieldChoices = item.fieldChoices + (ExportConflictField.NAME to ExportFieldChoice.USE_NEXUS),
+                              customDisplayName = null,
+                              action = ExportItemAction.UPDATE_EXISTING,
+                              selected = !item.copy(fieldChoices = item.fieldChoices + (ExportConflictField.NAME to ExportFieldChoice.USE_NEXUS)).hasUnresolvedConflict,
+                            )
+                          } else item
+                        }
+                      },
+                      label = { Text("Use NexusOS names") },
+                    )
+                    AssistChip(
+                      onClick = {
                         previewItems = AndroidExportEngine.applyBulkConflictAction(
                           items = previewItems,
                           keepExistingAndAddMissing = false,
@@ -1001,14 +1016,27 @@ fun AndroidContactsExportScreen(
     )
   }
 
-  // Per-contact comparison & conflict resolution dialog
+  // Per-contact comparison & conflict resolution dialog with Previous / Next conflict navigation
+  val conflictIds = remember(previewItems) {
+    previewItems.filter {
+      it.classification == ExportClassification.CONFLICT || it.classification == ExportClassification.AMBIGUOUS
+    }.map { it.profile.id }
+  }
   val inspectingItem = remember(inspectingItemId, previewItems) {
     previewItems.firstOrNull { it.profile.id == inspectingItemId }
   }
   if (inspectingItem != null) {
+    val cIdx = conflictIds.indexOf(inspectingItem.profile.id)
     ContactExportComparisonDialog(
       item = inspectingItem,
       loadPhotoBytes = repository::loadPhotoBytes,
+      conflictNavLabel = if (cIdx >= 0 && conflictIds.size > 1) "Conflict ${cIdx + 1} of ${conflictIds.size}" else null,
+      onPreviousConflict = if (cIdx > 0) {
+        { inspectingItemId = conflictIds[cIdx - 1] }
+      } else null,
+      onNextConflict = if (cIdx >= 0 && cIdx < conflictIds.lastIndex) {
+        { inspectingItemId = conflictIds[cIdx + 1] }
+      } else null,
       onSaveItem = { updated ->
         previewItems = previewItems.map {
           if (it.profile.id == updated.profile.id) updated else it
@@ -1637,10 +1665,15 @@ private fun ExportPreviewRowCard(
 private fun ContactExportComparisonDialog(
   item: ExportPreviewItem,
   loadPhotoBytes: suspend (String) -> ByteArray?,
+  conflictNavLabel: String? = null,
+  onPreviousConflict: (() -> Unit)? = null,
+  onNextConflict: (() -> Unit)? = null,
   onSaveItem: (ExportPreviewItem) -> Unit,
   onDismiss: () -> Unit,
 ) {
   var choices by remember(item) { mutableStateOf(item.fieldChoices) }
+  var useCustomName by remember(item) { mutableStateOf(!item.customDisplayName.isNullOrBlank()) }
+  var customNameDraft by remember(item) { mutableStateOf(item.customDisplayName ?: item.proposedDisplayName) }
   var selectedPhones by remember(item) { mutableStateOf(item.selectedPhones) }
   var selectedEmails by remember(item) { mutableStateOf(item.selectedEmails) }
   var action by remember(item) { mutableStateOf(item.action) }
@@ -1649,7 +1682,26 @@ private fun ContactExportComparisonDialog(
 
   AlertDialog(
     onDismissRequest = onDismiss,
-    title = { Text(item.profile.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+    title = {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Column(modifier = Modifier.weight(1f)) {
+          Text(item.profile.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+          conflictNavLabel?.let {
+            Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+          }
+        }
+        if (onPreviousConflict != null || onNextConflict != null) {
+          Row {
+            TextButton(onClick = { onPreviousConflict?.invoke() }, enabled = onPreviousConflict != null) { Text("Prev") }
+            TextButton(onClick = { onNextConflict?.invoke() }, enabled = onNextConflict != null) { Text("Next") }
+          }
+        }
+      }
+    },
     text = {
       Column(
         modifier = Modifier
@@ -1756,14 +1808,39 @@ private fun ContactExportComparisonDialog(
                 Text("NexusOS: ${diff.incomingValue}", style = MaterialTheme.typography.bodySmall)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                   FilterChip(
-                    selected = currentChoice == ExportFieldChoice.KEEP_EXISTING,
-                    onClick = { choices = choices + (diff.field to ExportFieldChoice.KEEP_EXISTING) },
+                    selected = !useCustomName && currentChoice == ExportFieldChoice.KEEP_EXISTING,
+                    onClick = {
+                      if (diff.field == ExportConflictField.NAME) useCustomName = false
+                      choices = choices + (diff.field to ExportFieldChoice.KEEP_EXISTING)
+                    },
                     label = { Text("Keep existing") },
                   )
                   FilterChip(
-                    selected = currentChoice == ExportFieldChoice.USE_NEXUS,
-                    onClick = { choices = choices + (diff.field to ExportFieldChoice.USE_NEXUS) },
+                    selected = !useCustomName && currentChoice == ExportFieldChoice.USE_NEXUS,
+                    onClick = {
+                      if (diff.field == ExportConflictField.NAME) useCustomName = false
+                      choices = choices + (diff.field to ExportFieldChoice.USE_NEXUS)
+                    },
                     label = { Text("Use NexusOS") },
+                  )
+                  if (diff.field == ExportConflictField.NAME) {
+                    FilterChip(
+                      selected = useCustomName,
+                      onClick = {
+                        useCustomName = true
+                        choices = choices + (ExportConflictField.NAME to ExportFieldChoice.USE_NEXUS)
+                      },
+                      label = { Text("Custom") },
+                    )
+                  }
+                }
+                if (diff.field == ExportConflictField.NAME && useCustomName) {
+                  OutlinedTextField(
+                    value = customNameDraft,
+                    onValueChange = { customNameDraft = it },
+                    label = { Text("Custom Android contact name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
                   )
                 }
               }
@@ -1870,6 +1947,7 @@ private fun ContactExportComparisonDialog(
           onSaveItem(
             item.copy(
               fieldChoices = resolvedChoices,
+              customDisplayName = if (useCustomName && customNameDraft.isNotBlank()) customNameDraft.trim() else null,
               selectedPhones = selectedPhones,
               selectedEmails = selectedEmails,
               action = action,

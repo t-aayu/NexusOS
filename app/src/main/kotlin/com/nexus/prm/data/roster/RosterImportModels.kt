@@ -168,6 +168,7 @@ data class RosterPreviewItem(
   val action: RosterItemAction = RosterItemAction.SKIP,
   val targetProfileId: String? = null,
   val fieldChoices: Map<RosterConflictField, FieldChoice> = emptyMap(),
+  val customName: String? = null,
   val separateImportConfirmed: Boolean = false,
 ) {
   val isEligibleForImport: Boolean

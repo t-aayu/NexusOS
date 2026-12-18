@@ -205,9 +205,11 @@ class AndroidContactsExporter(
               continue
             }
 
-            val updateName = if (item.fieldChoices[ExportConflictField.NAME] == ExportFieldChoice.USE_NEXUS) {
-              item.proposedDisplayName
-            } else null
+            val updateName = when {
+              !item.customDisplayName.isNullOrBlank() -> item.customDisplayName.trim()
+              item.fieldChoices[ExportConflictField.NAME] == ExportFieldChoice.USE_NEXUS -> item.proposedDisplayName
+              else -> null
+            }
 
             val currentPosting = item.profile.currentPosting()
             val incomingOrg = if (fieldSelection.includeOrganisation) {
