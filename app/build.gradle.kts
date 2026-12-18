@@ -20,8 +20,8 @@ android {
     applicationId = "com.nexus.prm"
     minSdk = 24
     targetSdk = 36
-    versionCode = 35
-    versionName = "2.2.3"
+    versionCode = 36
+    versionName = "2.2.4"
   }
 
   signingConfigs {

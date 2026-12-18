@@ -149,10 +149,11 @@ class AndroidContactsExporter(
               repository.loadPhotoBytes(item.profile.photoFileName)
             } else null
 
+            val resolvedCreateName = item.customDisplayName?.takeIf { it.isNotBlank() } ?: item.proposedDisplayName
             val writeRes = gateway.createContact(
               ContactWriteRequest(
                 destination = destination,
-                displayName = item.proposedDisplayName,
+                displayName = resolvedCreateName,
                 phones = selectedPhones,
                 emails = selectedEmails,
                 organisation = org?.takeIf { it.isNotBlank() },

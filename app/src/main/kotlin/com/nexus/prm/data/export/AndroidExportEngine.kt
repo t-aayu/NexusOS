@@ -133,11 +133,26 @@ object AndroidExportEngine {
         addAll(emailMatchIds)
       }
 
-      // Partition matches by whether they are in the selected destination account
-      val matchedRaws = combinedIds.mapNotNull { rawById[it] }
+      // Partition matches by whether they are in the selected destination account.
+      // Ignore read-only RawContacts (e.g. WhatsApp/Telegram) when at least one writable match exists,
+      // and collapse duplicate RawContacts sharing the same (accountKey, contactId) so the same person
+      // doesn't appear twice under "Choose matching Android contact".
+      val allMatched = combinedIds.mapNotNull { rawById[it] }
+      val writableMatches = allMatched.filterNot { it.isReadOnly }
+      val dedupedMatches = (if (writableMatches.isNotEmpty()) writableMatches else allMatched)
+        .distinctBy { it.accountKey to it.contactId }
       val destKey = destination?.accountKey
-      val inDestAccount = if (destKey != null) matchedRaws.filter { it.accountKey == destKey } else matchedRaws
-      val inOtherAccount = if (destKey != null) matchedRaws.filter { it.accountKey != destKey } else emptyList()
+      val inDestAccount = if (destKey != null) dedupedMatches.filter { it.accountKey == destKey } else dedupedMatches
+      val inOtherAccount = if (destKey != null) dedupedMatches.filter { it.accountKey != destKey } else emptyList()
+
+      // If all matches belong to the SAME aggregated Android contact (same contactId) and exactly one
+      // writable RawContact is in the selected destination account, match that one cleanly.
+      val sameAggregatedContact = dedupedMatches.map { it.contactId }.distinct().size == 1
+      val matchedRaws = if (sameAggregatedContact && inDestAccount.size == 1) {
+        inDestAccount
+      } else {
+        dedupedMatches
+      }
 
       if (matchedRaws.size > 1) {
         val reason = when {

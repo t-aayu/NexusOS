@@ -1644,6 +1644,7 @@ private fun ExportPreviewRowCard(
               append(item.classification.label)
               if (item.hasUnresolvedConflict) append(" · Tap to resolve")
               else if (item.issueMessage != null) append(" · ${item.issueMessage}")
+              else append(" · Tap to choose name & numbers")
             },
             style = MaterialTheme.typography.labelSmall,
             color = statusTint,
@@ -1784,8 +1785,10 @@ private fun ContactExportComparisonDialog(
               )
               Column {
                 Text(cand.displayName.ifBlank { "Unnamed contact" }, style = MaterialTheme.typography.bodyMedium)
+                val acctLabel = cand.accountName ?: cand.accountType ?: "Device"
+                val phoneSummary = cand.phones.joinToString(", ") { it.value }
                 Text(
-                  cand.phones.joinToString(", ") { it.value }.ifBlank { cand.accountName ?: "Device" },
+                  text = listOfNotNull(phoneSummary.takeIf { it.isNotBlank() }, acctLabel).joinToString(" · "),
                   style = MaterialTheme.typography.bodySmall,
                   color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1794,10 +1797,83 @@ private fun ContactExportComparisonDialog(
           }
         }
 
-        // Conflicting fields comparison
-        if (item.differences.isNotEmpty()) {
-          Text("Field differences", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-          item.differences.forEach { diff ->
+        // ALWAYS show Contact Name chooser (Existing Android / Formatted / NexusOS / Custom)
+        Card(
+          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+          shape = RoundedCornerShape(14.dp),
+        ) {
+          Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Contact name to save in Android", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+            val existingAndroidName = item.matchedRawContact?.displayName?.trim().orEmpty()
+            if (existingAndroidName.isNotEmpty()) {
+              Text("Android: $existingAndroidName", style = MaterialTheme.typography.bodySmall)
+            }
+            Text("NexusOS: ${item.profile.name}", style = MaterialTheme.typography.bodySmall)
+            if (!item.proposedDisplayName.equals(item.profile.name, ignoreCase = true)) {
+              Text("Formatted: ${item.proposedDisplayName}", style = MaterialTheme.typography.bodySmall)
+            }
+            val currentNameChoice = choices[ExportConflictField.NAME] ?: if (existingAndroidName.isNotEmpty()) {
+              ExportFieldChoice.KEEP_EXISTING
+            } else {
+              ExportFieldChoice.USE_NEXUS
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+              if (existingAndroidName.isNotEmpty()) {
+                FilterChip(
+                  selected = !useCustomName && currentNameChoice == ExportFieldChoice.KEEP_EXISTING,
+                  onClick = {
+                    useCustomName = false
+                    choices = choices + (ExportConflictField.NAME to ExportFieldChoice.KEEP_EXISTING)
+                  },
+                  label = { Text("Keep Android") },
+                )
+              }
+              FilterChip(
+                selected = !useCustomName && currentNameChoice == ExportFieldChoice.USE_NEXUS && customNameDraft != item.profile.name,
+                onClick = {
+                  useCustomName = false
+                  customNameDraft = item.proposedDisplayName
+                  choices = choices + (ExportConflictField.NAME to ExportFieldChoice.USE_NEXUS)
+                },
+                label = { Text(if (!item.proposedDisplayName.equals(item.profile.name, ignoreCase = true)) "Formatted" else "NexusOS") },
+              )
+              if (!item.proposedDisplayName.equals(item.profile.name, ignoreCase = true)) {
+                FilterChip(
+                  selected = useCustomName && customNameDraft == item.profile.name,
+                  onClick = {
+                    useCustomName = true
+                    customNameDraft = item.profile.name
+                    choices = choices + (ExportConflictField.NAME to ExportFieldChoice.USE_NEXUS)
+                  },
+                  label = { Text("Original NexusOS") },
+                )
+              }
+              FilterChip(
+                selected = useCustomName && customNameDraft != item.profile.name,
+                onClick = {
+                  useCustomName = true
+                  choices = choices + (ExportConflictField.NAME to ExportFieldChoice.USE_NEXUS)
+                },
+                label = { Text("Custom") },
+              )
+            }
+            if (useCustomName) {
+              OutlinedTextField(
+                value = customNameDraft,
+                onValueChange = { customNameDraft = it },
+                label = { Text("Custom Android contact name") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+              )
+            }
+          }
+        }
+
+        // Conflicting non-name fields comparison
+        val otherDifferences = item.differences.filterNot { it.field == ExportConflictField.NAME }
+        if (otherDifferences.isNotEmpty()) {
+          Text("Other field differences", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+          otherDifferences.forEach { diff ->
             val currentChoice = choices[diff.field] ?: ExportFieldChoice.KEEP_EXISTING
             Card(
               colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
@@ -1808,39 +1884,14 @@ private fun ContactExportComparisonDialog(
                 Text("NexusOS: ${diff.incomingValue}", style = MaterialTheme.typography.bodySmall)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                   FilterChip(
-                    selected = !useCustomName && currentChoice == ExportFieldChoice.KEEP_EXISTING,
-                    onClick = {
-                      if (diff.field == ExportConflictField.NAME) useCustomName = false
-                      choices = choices + (diff.field to ExportFieldChoice.KEEP_EXISTING)
-                    },
+                    selected = currentChoice == ExportFieldChoice.KEEP_EXISTING,
+                    onClick = { choices = choices + (diff.field to ExportFieldChoice.KEEP_EXISTING) },
                     label = { Text("Keep existing") },
                   )
                   FilterChip(
-                    selected = !useCustomName && currentChoice == ExportFieldChoice.USE_NEXUS,
-                    onClick = {
-                      if (diff.field == ExportConflictField.NAME) useCustomName = false
-                      choices = choices + (diff.field to ExportFieldChoice.USE_NEXUS)
-                    },
+                    selected = currentChoice == ExportFieldChoice.USE_NEXUS,
+                    onClick = { choices = choices + (diff.field to ExportFieldChoice.USE_NEXUS) },
                     label = { Text("Use NexusOS") },
-                  )
-                  if (diff.field == ExportConflictField.NAME) {
-                    FilterChip(
-                      selected = useCustomName,
-                      onClick = {
-                        useCustomName = true
-                        choices = choices + (ExportConflictField.NAME to ExportFieldChoice.USE_NEXUS)
-                      },
-                      label = { Text("Custom") },
-                    )
-                  }
-                }
-                if (diff.field == ExportConflictField.NAME && useCustomName) {
-                  OutlinedTextField(
-                    value = customNameDraft,
-                    onValueChange = { customNameDraft = it },
-                    label = { Text("Custom Android contact name") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
                   )
                 }
               }
