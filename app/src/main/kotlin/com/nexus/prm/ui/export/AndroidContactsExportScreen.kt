@@ -299,54 +299,58 @@ fun AndroidContactsExportScreen(
     scope.launch {
       stage = ExportScreenStage.LOADING
       statusMessage = "Checking existing contacts..."
-      val result = withContext(Dispatchers.IO) {
-        val accounts = gateway.discoverWritableAccounts()
-        val raws = gateway.readAllRawContacts()
-        accounts to raws
-      }
-      availableAccounts = result.first
-      existingRawContacts = result.second
+      val loadResult = runCatching {
+        val result = withContext(Dispatchers.IO) {
+          val accounts = gateway.discoverWritableAccounts()
+          val raws = gateway.readAllRawContacts()
+          accounts to raws
+        }
+        availableAccounts = result.first
+        existingRawContacts = result.second
 
-      // Revalidate preferred account or fall back to first writable account
-      val prefAcc = historyStore.state.value.preferences.preferredAccount
-      val resolvedDest = selectedDestination?.takeIf { d -> availableAccounts.any { it.accountKey == d.accountKey } }
-        ?: prefAcc?.takeIf { d -> availableAccounts.any { it.accountKey == d.accountKey } }
-        ?: availableAccounts.firstOrNull()
-      selectedDestination = resolvedDest
+        // Revalidate preferred account or fall back to first writable account
+        val prefAcc = historyStore.state.value.preferences.preferredAccount
+        val resolvedDest = selectedDestination?.takeIf { d -> availableAccounts.any { it.accountKey == d.accountKey } }
+          ?: prefAcc?.takeIf { d -> availableAccounts.any { it.accountKey == d.accountKey } }
+          ?: availableAccounts.firstOrNull()
+        selectedDestination = resolvedDest
 
-      if (resolvedDest != null) {
-        accountGroups = withContext(Dispatchers.IO) { gateway.readGroupsForAccount(resolvedDest) }
-        val savedGroup = historyStore.state.value.preferences.preferredGroupByAccountKey[resolvedDest.accountKey]
-        if (selectedGroupTitle.isBlank() && !savedGroup.isNullOrBlank()) {
-          selectedGroupTitle = savedGroup
+        if (resolvedDest != null) {
+          accountGroups = withContext(Dispatchers.IO) {
+            runCatching { gateway.readGroupsForAccount(resolvedDest) }.getOrDefault(emptyList())
+          }
+          val savedGroup = historyStore.state.value.preferences.preferredGroupByAccountKey[resolvedDest.accountKey]
+          if (selectedGroupTitle.isBlank() && !savedGroup.isNullOrBlank()) {
+            selectedGroupTitle = savedGroup
+          }
+        }
+
+        val targetGroupId = accountGroups.firstOrNull {
+          it.title.equals(selectedGroupTitle.trim(), ignoreCase = true)
+        }?.groupId
+
+        val profilesToPreview = if (overrideProfileIds != null) {
+          allProfiles.filter { it.id in overrideProfileIds }
+        } else {
+          sourceProfiles
+        }
+
+        statusMessage = "Preparing ${profilesToPreview.size} profiles..."
+        val links = historyStore.latestLinkByProfileId()
+        withContext(Dispatchers.Default) {
+          AndroidExportEngine.buildPreview(
+            profiles = profilesToPreview,
+            existingRawContacts = existingRawContacts,
+            destination = resolvedDest,
+            namingPreset = namingPreset,
+            customTemplate = customTemplate,
+            fieldSelection = fieldSelection,
+            exportLinksByProfileId = links,
+            targetGroupId = targetGroupId,
+          )
         }
       }
-
-      val targetGroupId = accountGroups.firstOrNull {
-        it.title.equals(selectedGroupTitle.trim(), ignoreCase = true)
-      }?.groupId
-
-      val profilesToPreview = if (overrideProfileIds != null) {
-        allProfiles.filter { it.id in overrideProfileIds }
-      } else {
-        sourceProfiles
-      }
-
-      statusMessage = "Preparing ${profilesToPreview.size} profiles..."
-      val links = historyStore.latestLinkByProfileId()
-      val built = withContext(Dispatchers.Default) {
-        AndroidExportEngine.buildPreview(
-          profiles = profilesToPreview,
-          existingRawContacts = existingRawContacts,
-          destination = resolvedDest,
-          namingPreset = namingPreset,
-          customTemplate = customTemplate,
-          fieldSelection = fieldSelection,
-          exportLinksByProfileId = links,
-          targetGroupId = targetGroupId,
-        )
-      }
-      previewItems = built
+      previewItems = loadResult.getOrDefault(emptyList())
       stage = ExportScreenStage.PREVIEW
     }
   }

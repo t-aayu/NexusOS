@@ -170,43 +170,43 @@ class AndroidContactsProviderGateway(
     val raws = linkedMapOf<Long, MutableRawContact>()
     val rawCountByContactId = hashMapOf<Long, Int>()
 
-    resolver.query(
-      ContactsContract.RawContacts.CONTENT_URI,
-      arrayOf(
-        ContactsContract.RawContacts._ID,
-        ContactsContract.RawContacts.CONTACT_ID,
-        ContactsContract.RawContacts.ACCOUNT_NAME,
-        ContactsContract.RawContacts.ACCOUNT_TYPE,
-        ContactsContract.RawContacts.VERSION,
-        ContactsContract.RawContacts.RAW_CONTACT_IS_READ_ONLY,
-      ),
-      selection,
-      selectionArgs,
-      null,
-    )?.use { cursor ->
-      val idCol = cursor.getColumnIndex(ContactsContract.RawContacts._ID)
-      val contactCol = cursor.getColumnIndex(ContactsContract.RawContacts.CONTACT_ID)
-      val nameCol = cursor.getColumnIndex(ContactsContract.RawContacts.ACCOUNT_NAME)
-      val typeCol = cursor.getColumnIndex(ContactsContract.RawContacts.ACCOUNT_TYPE)
-      val verCol = cursor.getColumnIndex(ContactsContract.RawContacts.VERSION)
-      val roCol = cursor.getColumnIndex(ContactsContract.RawContacts.RAW_CONTACT_IS_READ_ONLY)
-      while (cursor.moveToNext()) {
-        val rawId = cursor.getLong(idCol)
-        val contactId = if (contactCol >= 0) cursor.getLong(contactCol) else 0L
-        val accName = if (nameCol >= 0) cursor.getString(nameCol)?.takeIf { it.isNotBlank() } else null
-        val accType = if (typeCol >= 0) cursor.getString(typeCol)?.takeIf { it.isNotBlank() } else null
-        val version = if (verCol >= 0) cursor.getInt(verCol) else 1
-        val readOnly = (roCol >= 0 && cursor.getInt(roCol) != 0) || isKnownReadOnlyAccountType(accType)
-        raws[rawId] = MutableRawContact(
-          rawContactId = rawId,
-          contactId = contactId,
-          accountName = accName,
-          accountType = accType,
-          version = version,
-          isReadOnly = readOnly,
-        )
-        if (contactId > 0L) {
-          rawCountByContactId[contactId] = (rawCountByContactId[contactId] ?: 0) + 1
+    val rawQuerySucceeded = runCatching {
+      resolver.query(
+        ContactsContract.RawContacts.CONTENT_URI,
+        arrayOf(
+          ContactsContract.RawContacts._ID,
+          ContactsContract.RawContacts.CONTACT_ID,
+          ContactsContract.RawContacts.ACCOUNT_NAME,
+          ContactsContract.RawContacts.ACCOUNT_TYPE,
+          ContactsContract.RawContacts.VERSION,
+          ContactsContract.RawContacts.RAW_CONTACT_IS_READ_ONLY,
+        ),
+        selection,
+        selectionArgs,
+        null,
+      )?.use { cursor ->
+        readRawCursor(cursor, raws, rawCountByContactId)
+      }
+      true
+    }.getOrDefault(false)
+
+    if (!rawQuerySucceeded) {
+      // Fallback projection without RAW_CONTACT_IS_READ_ONLY for OEMs that reject that column
+      runCatching {
+        resolver.query(
+          ContactsContract.RawContacts.CONTENT_URI,
+          arrayOf(
+            ContactsContract.RawContacts._ID,
+            ContactsContract.RawContacts.CONTACT_ID,
+            ContactsContract.RawContacts.ACCOUNT_NAME,
+            ContactsContract.RawContacts.ACCOUNT_TYPE,
+            ContactsContract.RawContacts.VERSION,
+          ),
+          selection,
+          selectionArgs,
+          null,
+        )?.use { cursor ->
+          readRawCursor(cursor, raws, rawCountByContactId)
         }
       }
     }
@@ -225,95 +225,115 @@ class AndroidContactsProviderGateway(
       )?.use { cursor ->
         val idCol = cursor.getColumnIndex(ContactsContract.Contacts._ID)
         val keyCol = cursor.getColumnIndex(ContactsContract.Contacts.LOOKUP_KEY)
-        while (cursor.moveToNext()) {
-          val cid = cursor.getLong(idCol)
-          val lk = if (keyCol >= 0) cursor.getString(keyCol) else null
-          if (!lk.isNullOrBlank()) lookupByContactId[cid] = lk
+        if (idCol >= 0) {
+          while (cursor.moveToNext()) {
+            val cid = cursor.getLong(idCol)
+            val lk = if (keyCol >= 0) cursor.getString(keyCol) else null
+            if (!lk.isNullOrBlank()) lookupByContactId[cid] = lk
+          }
         }
       }
     }
 
-    // Query Data table for StructuredName, Phone, Email, Organization, Note, Photo presence, GroupMembership
-    val dataSelection = if (selectionArgs != null && raws.size == 1) {
-      "${ContactsContract.Data.RAW_CONTACT_ID} = ?"
+    // Query Data table ONLY for the 7 MIME types we need to avoid CursorWindow bloat
+    val mimeTypes = arrayOf(
+      ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE,
+      ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE,
+      ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE,
+      ContactsContract.CommonDataKinds.Organization.CONTENT_ITEM_TYPE,
+      ContactsContract.CommonDataKinds.Note.CONTENT_ITEM_TYPE,
+      ContactsContract.CommonDataKinds.Photo.CONTENT_ITEM_TYPE,
+      ContactsContract.CommonDataKinds.GroupMembership.CONTENT_ITEM_TYPE,
+    )
+    val mimePlaceholders = mimeTypes.joinToString(",") { "?" }
+    val dataSelection: String
+    val dataArgs: Array<String>
+    if (selectionArgs != null && raws.size == 1) {
+      dataSelection = "${ContactsContract.Data.RAW_CONTACT_ID} = ? AND ${ContactsContract.Data.MIMETYPE} IN ($mimePlaceholders)"
+      dataArgs = arrayOf(raws.keys.first().toString()) + mimeTypes
     } else {
-      null
+      dataSelection = "${ContactsContract.Data.MIMETYPE} IN ($mimePlaceholders)"
+      dataArgs = mimeTypes
     }
-    val dataArgs = if (dataSelection != null) arrayOf(raws.keys.first().toString()) else null
 
-    resolver.query(
-      ContactsContract.Data.CONTENT_URI,
-      arrayOf(
-        ContactsContract.Data.RAW_CONTACT_ID,
-        ContactsContract.Data.MIMETYPE,
-        ContactsContract.Data.DATA1,
-        ContactsContract.Data.DATA2,
-        ContactsContract.Data.DATA3,
-        ContactsContract.Data.DATA4,
-        ContactsContract.Data.IS_PRIMARY,
-        ContactsContract.Data.IS_SUPER_PRIMARY,
-        ContactsContract.Data.DATA14,
-      ),
-      dataSelection,
-      dataArgs,
-      null,
-    )?.use { cursor ->
-      val rawCol = cursor.getColumnIndex(ContactsContract.Data.RAW_CONTACT_ID)
-      val mimeCol = cursor.getColumnIndex(ContactsContract.Data.MIMETYPE)
-      val d1Col = cursor.getColumnIndex(ContactsContract.Data.DATA1)
-      val d2Col = cursor.getColumnIndex(ContactsContract.Data.DATA2)
-      val d3Col = cursor.getColumnIndex(ContactsContract.Data.DATA3)
-      val d4Col = cursor.getColumnIndex(ContactsContract.Data.DATA4)
-      val pCol = cursor.getColumnIndex(ContactsContract.Data.IS_PRIMARY)
-      val spCol = cursor.getColumnIndex(ContactsContract.Data.IS_SUPER_PRIMARY)
-      val d14Col = cursor.getColumnIndex(ContactsContract.Data.DATA14)
+    runCatching {
+      resolver.query(
+        ContactsContract.Data.CONTENT_URI,
+        arrayOf(
+          ContactsContract.Data.RAW_CONTACT_ID,
+          ContactsContract.Data.MIMETYPE,
+          ContactsContract.Data.DATA1,
+          ContactsContract.Data.DATA2,
+          ContactsContract.Data.DATA3,
+          ContactsContract.Data.DATA4,
+          ContactsContract.Data.IS_PRIMARY,
+          ContactsContract.Data.IS_SUPER_PRIMARY,
+          ContactsContract.Data.DATA14,
+        ),
+        dataSelection,
+        dataArgs,
+        null,
+      )?.use { cursor ->
+        val rawCol = cursor.getColumnIndex(ContactsContract.Data.RAW_CONTACT_ID)
+        val mimeCol = cursor.getColumnIndex(ContactsContract.Data.MIMETYPE)
+        val d1Col = cursor.getColumnIndex(ContactsContract.Data.DATA1)
+        val d2Col = cursor.getColumnIndex(ContactsContract.Data.DATA2)
+        val d3Col = cursor.getColumnIndex(ContactsContract.Data.DATA3)
+        val d4Col = cursor.getColumnIndex(ContactsContract.Data.DATA4)
+        val pCol = cursor.getColumnIndex(ContactsContract.Data.IS_PRIMARY)
+        val spCol = cursor.getColumnIndex(ContactsContract.Data.IS_SUPER_PRIMARY)
+        val d14Col = cursor.getColumnIndex(ContactsContract.Data.DATA14)
+        if (rawCol < 0 || mimeCol < 0) return@use
 
-      while (cursor.moveToNext()) {
-        val rawId = cursor.getLong(rawCol)
-        val target = raws[rawId] ?: continue
-        val mime = cursor.getString(mimeCol) ?: continue
-        when (mime) {
-          ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE -> {
-            val dn = cursor.getString(d1Col)?.trim().orEmpty()
-            if (target.displayName.isEmpty() && dn.isNotEmpty()) target.displayName = dn
-          }
-          ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE -> {
-            val num = cursor.getString(d1Col)?.trim().orEmpty()
-            if (num.isNotEmpty()) {
-              val type = if (d2Col >= 0) cursor.getInt(d2Col) else ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE
-              val custom = if (d3Col >= 0) cursor.getString(d3Col) else null
-              val isPrimary = (spCol >= 0 && cursor.getInt(spCol) != 0) || (pCol >= 0 && cursor.getInt(pCol) != 0)
-              target.phones += LabeledContactValue(num, mapAndroidPhoneTypeToLabel(type, custom), isPrimary)
+        while (cursor.moveToNext()) {
+          runCatching {
+            val rawId = cursor.getLong(rawCol)
+            val target = raws[rawId] ?: return@runCatching
+            val mime = cursor.getString(mimeCol) ?: return@runCatching
+            when (mime) {
+              ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE -> {
+                val dn = if (d1Col >= 0) cursor.getString(d1Col)?.trim().orEmpty() else ""
+                if (target.displayName.isEmpty() && dn.isNotEmpty()) target.displayName = dn
+              }
+              ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE -> {
+                val num = if (d1Col >= 0) cursor.getString(d1Col)?.trim().orEmpty() else ""
+                if (num.isNotEmpty()) {
+                  val type = if (d2Col >= 0) cursor.getInt(d2Col) else ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE
+                  val custom = if (d3Col >= 0) cursor.getString(d3Col) else null
+                  val isPrimary = (spCol >= 0 && cursor.getInt(spCol) != 0) || (pCol >= 0 && cursor.getInt(pCol) != 0)
+                  target.phones += LabeledContactValue(num, mapAndroidPhoneTypeToLabel(type, custom), isPrimary)
+                }
+              }
+              ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE -> {
+                val addr = if (d1Col >= 0) cursor.getString(d1Col)?.trim().orEmpty() else ""
+                if (addr.isNotEmpty()) {
+                  val type = if (d2Col >= 0) cursor.getInt(d2Col) else ContactsContract.CommonDataKinds.Email.TYPE_HOME
+                  val custom = if (d3Col >= 0) cursor.getString(d3Col) else null
+                  val isPrimary = (spCol >= 0 && cursor.getInt(spCol) != 0) || (pCol >= 0 && cursor.getInt(pCol) != 0)
+                  target.emails += LabeledContactValue(addr, mapAndroidEmailTypeToLabel(type, custom), isPrimary)
+                }
+              }
+              ContactsContract.CommonDataKinds.Organization.CONTENT_ITEM_TYPE -> {
+                val company = if (d1Col >= 0) cursor.getString(d1Col)?.trim().orEmpty() else ""
+                val title = if (d4Col >= 0) cursor.getString(d4Col)?.trim().orEmpty() else ""
+                if (target.organisation.isEmpty() && company.isNotEmpty()) target.organisation = company
+                if (target.designation.isEmpty() && title.isNotEmpty()) target.designation = title
+              }
+              ContactsContract.CommonDataKinds.Note.CONTENT_ITEM_TYPE -> {
+                val note = if (d1Col >= 0) cursor.getString(d1Col).orEmpty() else ""
+                if (target.notes.isEmpty() && note.isNotEmpty()) target.notes = note
+              }
+              ContactsContract.CommonDataKinds.Photo.CONTENT_ITEM_TYPE -> {
+                val photoFileId = if (d14Col >= 0 && !cursor.isNull(d14Col)) cursor.getLong(d14Col) else 0L
+                if (photoFileId > 0L || (d1Col >= 0 && !cursor.isNull(d1Col))) {
+                  target.hasPhoto = true
+                }
+              }
+              ContactsContract.CommonDataKinds.GroupMembership.CONTENT_ITEM_TYPE -> {
+                val gid = if (d1Col >= 0) cursor.getString(d1Col)?.toLongOrNull() else null
+                if (gid != null) target.groupIds += gid
+              }
             }
-          }
-          ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE -> {
-            val addr = cursor.getString(d1Col)?.trim().orEmpty()
-            if (addr.isNotEmpty()) {
-              val type = if (d2Col >= 0) cursor.getInt(d2Col) else ContactsContract.CommonDataKinds.Email.TYPE_HOME
-              val custom = if (d3Col >= 0) cursor.getString(d3Col) else null
-              val isPrimary = (spCol >= 0 && cursor.getInt(spCol) != 0) || (pCol >= 0 && cursor.getInt(pCol) != 0)
-              target.emails += LabeledContactValue(addr, mapAndroidEmailTypeToLabel(type, custom), isPrimary)
-            }
-          }
-          ContactsContract.CommonDataKinds.Organization.CONTENT_ITEM_TYPE -> {
-            val company = cursor.getString(d1Col)?.trim().orEmpty()
-            val title = cursor.getString(d4Col)?.trim().orEmpty()
-            if (target.organisation.isEmpty() && company.isNotEmpty()) target.organisation = company
-            if (target.designation.isEmpty() && title.isNotEmpty()) target.designation = title
-          }
-          ContactsContract.CommonDataKinds.Note.CONTENT_ITEM_TYPE -> {
-            val note = cursor.getString(d1Col).orEmpty()
-            if (target.notes.isEmpty() && note.isNotEmpty()) target.notes = note
-          }
-          ContactsContract.CommonDataKinds.Photo.CONTENT_ITEM_TYPE -> {
-            val photoFileId = if (d14Col >= 0) cursor.getLong(d14Col) else 0L
-            if (photoFileId > 0L || !cursor.isNull(d1Col)) {
-              target.hasPhoto = true
-            }
-          }
-          ContactsContract.CommonDataKinds.GroupMembership.CONTENT_ITEM_TYPE -> {
-            val gid = cursor.getString(d1Col)?.toLongOrNull()
-            if (gid != null) target.groupIds += gid
           }
         }
       }
@@ -338,6 +358,39 @@ class AndroidContactsProviderGateway(
         groupIds = raw.groupIds,
         linkedRawContactCount = rawCountByContactId[raw.contactId] ?: 1,
       )
+    }
+  }
+
+  private fun readRawCursor(
+    cursor: android.database.Cursor,
+    raws: MutableMap<Long, MutableRawContact>,
+    rawCountByContactId: MutableMap<Long, Int>,
+  ) {
+    val idCol = cursor.getColumnIndex(ContactsContract.RawContacts._ID)
+    val contactCol = cursor.getColumnIndex(ContactsContract.RawContacts.CONTACT_ID)
+    val nameCol = cursor.getColumnIndex(ContactsContract.RawContacts.ACCOUNT_NAME)
+    val typeCol = cursor.getColumnIndex(ContactsContract.RawContacts.ACCOUNT_TYPE)
+    val verCol = cursor.getColumnIndex(ContactsContract.RawContacts.VERSION)
+    val roCol = cursor.getColumnIndex(ContactsContract.RawContacts.RAW_CONTACT_IS_READ_ONLY)
+    if (idCol < 0) return
+    while (cursor.moveToNext()) {
+      val rawId = cursor.getLong(idCol)
+      val contactId = if (contactCol >= 0) cursor.getLong(contactCol) else 0L
+      val accName = if (nameCol >= 0) cursor.getString(nameCol)?.takeIf { it.isNotBlank() } else null
+      val accType = if (typeCol >= 0) cursor.getString(typeCol)?.takeIf { it.isNotBlank() } else null
+      val version = if (verCol >= 0) cursor.getInt(verCol) else 1
+      val readOnly = (roCol >= 0 && cursor.getInt(roCol) != 0) || isKnownReadOnlyAccountType(accType)
+      raws[rawId] = MutableRawContact(
+        rawContactId = rawId,
+        contactId = contactId,
+        accountName = accName,
+        accountType = accType,
+        version = version,
+        isReadOnly = readOnly,
+      )
+      if (contactId > 0L) {
+        rawCountByContactId[contactId] = (rawCountByContactId[contactId] ?: 0) + 1
+      }
     }
   }
 
