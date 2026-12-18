@@ -36,7 +36,8 @@ class SharedPreferencesExportHistoryStore(context: Context) : AndroidExportHisto
       parsed
     } else {
       val fresh = ExportHistoryState(deviceInstallationId = UUID.randomUUID().toString())
-      persist(fresh)
+      // Write directly to SharedPreferences — do NOT touch _state before its initializer finishes
+      prefs.edit().putString(KEY_STATE, json.encodeToString(fresh)).apply()
       fresh
     }
   }
