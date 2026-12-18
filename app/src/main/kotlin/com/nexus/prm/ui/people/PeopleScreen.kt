@@ -714,6 +714,7 @@ private fun PersonListCard(
           photoFileName = profile.photoFileName,
           loadPhotoBytes = loadPhotoBytes,
           size = 40.dp,
+          enableFullPhotoOnLongPress = !selectionMode,
         )
         Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {

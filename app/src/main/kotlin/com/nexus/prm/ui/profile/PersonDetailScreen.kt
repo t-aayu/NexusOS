@@ -266,6 +266,7 @@ fun PersonDetailScreen(
           photoFileName = profile.photoFileName,
           loadPhotoBytes = repository::loadPhotoBytes,
           size = 104.dp,
+          enableFullPhotoOnLongPress = true,
         )
         Spacer(modifier = Modifier.height(14.dp))
         Text(
