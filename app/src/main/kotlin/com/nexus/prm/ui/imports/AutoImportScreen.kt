@@ -117,10 +117,27 @@ fun AutoImportScreen(
     }
   }
 
-  val candidates = remember(deviceContacts, existingProfiles, ignoreState) {
-    AndroidContactImportRules.scanAutoImportCandidates(
-      deviceContacts = deviceContacts,
-      existingProfiles = existingProfiles,
+  var baseCandidates by remember { mutableStateOf<List<AutoImportCandidate>>(emptyList()) }
+
+  // Scan device contacts vs existing NexusOS profiles ONCE off the main thread
+  LaunchedEffect(deviceContacts, existingProfiles) {
+    if (deviceContacts.isEmpty()) {
+      baseCandidates = emptyList()
+    } else {
+      baseCandidates = withContext(Dispatchers.Default) {
+        AndroidContactImportRules.scanAutoImportCandidates(
+          deviceContacts = deviceContacts,
+          existingProfiles = existingProfiles,
+          ignoreState = AutoImportIgnoreState(),
+        )
+      }
+    }
+  }
+
+  // Applying "Don't suggest again" is now an instant O(K) filter with zero re-scanning
+  val candidates = remember(baseCandidates, ignoreState) {
+    AndroidContactImportRules.filterCandidatesByIgnoreState(
+      baseCandidates = baseCandidates,
       ignoreState = ignoreState,
     )
   }

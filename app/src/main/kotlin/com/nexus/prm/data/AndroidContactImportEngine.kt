@@ -257,10 +257,28 @@ object AndroidContactImportRules {
     existingProfiles: List<PersonProfile>,
     ignoreState: AutoImportIgnoreState,
   ): List<AutoImportCandidate> {
+    // Build O(M) phone lookup index once instead of scanning all existingProfiles per device contact
+    val profilesByVariant = hashMapOf<String, MutableList<PersonProfile>>()
+    for (profile in existingProfiles) {
+      for (rawPhone in profile.allPhoneValues()) {
+        for (variant in canonicalPhoneVariants(rawPhone)) {
+          profilesByVariant.getOrPut(variant) { mutableListOf() }.add(profile)
+        }
+      }
+    }
+
+    val ignoredContactIds = ignoreState.ignoredContacts.mapTo(hashSetOf()) { it.contactId }
+    val ignoredNumberVariants = buildSet {
+      for (entry in ignoreState.ignoredNumbers) {
+        add(entry.canonicalKey)
+        addAll(canonicalPhoneVariants(entry.rawNumber))
+      }
+    }
+
     val results = mutableListOf<AutoImportCandidate>()
     for (contact in deviceContacts) {
       if (contact.displayName.isBlank()) continue
-      if (ignoreState.isContactIgnored(contact.contactId)) continue
+      if (contact.contactId in ignoredContactIds) continue
 
       val distinctPhones = deduplicatePhones(contact.labeledPhones)
       if (distinctPhones.isEmpty()) continue
@@ -269,15 +287,21 @@ object AndroidContactImportRules {
       val newPhones = mutableListOf<LabeledContactValue>()
 
       for (phone in distinctPhones) {
-        val matches = existingProfiles.filter { profile ->
-          profile.allPhoneValues().any { existingPhone -> numbersMatch(existingPhone, phone.value) }
+        val variants = canonicalPhoneVariants(phone.value)
+        var matchedAny = false
+        for (variant in variants) {
+          val matches = profilesByVariant[variant]
+          if (!matches.isNullOrEmpty()) {
+            matchedAny = true
+            for (profile in matches) {
+              matchedProfilesById[profile.id] = profile
+            }
+          }
         }
-        if (matches.isEmpty()) {
-          if (!ignoreState.isNumberIgnored(phone.value)) {
+        if (!matchedAny) {
+          if (variants.none { it in ignoredNumberVariants }) {
             newPhones += phone
           }
-        } else {
-          matches.forEach { matchedProfilesById[it.id] = it }
         }
       }
 
@@ -290,6 +314,31 @@ object AndroidContactImportRules {
       }
     }
     return results
+  }
+
+  /**
+   * Fast O(K) filter over already-scanned candidates when the user taps "Don't suggest again"
+   * or un-ignores an item, avoiding re-scanning the entire directory on the UI thread.
+   */
+  fun filterCandidatesByIgnoreState(
+    baseCandidates: List<AutoImportCandidate>,
+    ignoreState: AutoImportIgnoreState,
+  ): List<AutoImportCandidate> {
+    if (ignoreState.totalCount == 0) return baseCandidates
+    val ignoredContactIds = ignoreState.ignoredContacts.mapTo(hashSetOf()) { it.contactId }
+    val ignoredNumberVariants = buildSet {
+      for (entry in ignoreState.ignoredNumbers) {
+        add(entry.canonicalKey)
+        addAll(canonicalPhoneVariants(entry.rawNumber))
+      }
+    }
+    return baseCandidates.mapNotNull { candidate ->
+      if (candidate.contact.contactId in ignoredContactIds) return@mapNotNull null
+      val remainingPhones = candidate.eligibleNewPhones.filter { phone ->
+        canonicalPhoneVariants(phone.value).none { it in ignoredNumberVariants }
+      }
+      if (remainingPhones.isEmpty()) null else candidate.copy(eligibleNewPhones = remainingPhones)
+    }
   }
 
   fun mergeMissingPhonesIntoProfile(
