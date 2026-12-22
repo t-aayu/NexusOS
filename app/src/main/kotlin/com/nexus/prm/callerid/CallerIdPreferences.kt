@@ -17,11 +17,26 @@ object CallerIdPreferences {
   private const val PREFS_NAME = "nexus_caller_id_prefs"
   private const val KEY_ENABLED = "caller_id_enabled"
   private const val KEY_VOIP_ENABLED = "voip_caller_id_enabled"
+  private const val KEY_DISMISS_DELAY_SECONDS = "caller_id_dismiss_delay_seconds"
+
+  val DISMISS_DELAY_OPTIONS_SECONDS: List<Int> = listOf(0, 3, 5, 10, 15, 30)
 
   fun resolveStatus(enabled: Boolean, roleHeld: Boolean): CallerIdStatus = when {
     !enabled -> CallerIdStatus.OFF
     !roleHeld -> CallerIdStatus.SETUP_REQUIRED
     else -> CallerIdStatus.ACTIVE
+  }
+
+  fun getDismissDelaySeconds(context: Context): Int =
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .getInt(KEY_DISMISS_DELAY_SECONDS, 0)
+      .coerceIn(0, 60)
+
+  fun setDismissDelaySeconds(context: Context, seconds: Int) {
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .edit()
+      .putInt(KEY_DISMISS_DELAY_SECONDS, seconds.coerceIn(0, 60))
+      .apply()
   }
 
   fun isEnabled(context: Context): Boolean =

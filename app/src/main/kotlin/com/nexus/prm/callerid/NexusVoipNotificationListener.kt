@@ -67,11 +67,28 @@ class NexusVoipNotificationListener : NotificationListenerService() {
   @Volatile
   private var activeVoipNotificationKey: String? = null
 
+  @Volatile
+  private var activeCellularNotificationKey: String? = null
+
   override fun onNotificationPosted(sbn: StatusBarNotification?) {
     if (sbn == null) return
+    val notification = sbn.notification ?: return
+
+    // Track non-VoIP dialer CATEGORY_CALL notifications so cellular calls also persist and
+    // auto-dismiss when the call ends via Notification Access without requiring READ_PHONE_STATE.
+    if (sbn.packageName !in VoipCallNotificationParser.SUPPORTED_PACKAGES) {
+      if (CallerIdPreferences.isEnabled(this) &&
+        notification.category == Notification.CATEGORY_CALL &&
+        (notification.flags and Notification.FLAG_GROUP_SUMMARY) == 0
+      ) {
+        activeCellularNotificationKey = sbn.key
+        CallerIdOverlayManager.onActiveCallNotificationObserved()
+      }
+      return
+    }
+
     if (!CallerIdPreferences.isVoipEnabled(this)) return
 
-    val notification = sbn.notification ?: return
     val extras = notification.extras
     val title = extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString()
       ?: extras?.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()
@@ -94,7 +111,7 @@ class NexusVoipNotificationListener : NotificationListenerService() {
         val profiles = app.directoryRepository.profiles.value
         val match = CallerIdMatcher.findUnambiguousVoipMatch(callerQuery, profiles) ?: return@runCatching
         activeVoipNotificationKey = key
-        CallerIdOverlayManager.showCallerCard(app, match)
+        CallerIdOverlayManager.showCallerCard(app, match, isVoip = true)
       }
     }
   }
@@ -103,7 +120,10 @@ class NexusVoipNotificationListener : NotificationListenerService() {
     if (sbn == null) return
     if (sbn.key == activeVoipNotificationKey) {
       activeVoipNotificationKey = null
-      CallerIdOverlayManager.dismiss(applicationContext)
+      CallerIdOverlayManager.onCallEnded(applicationContext)
+    } else if (sbn.key == activeCellularNotificationKey) {
+      activeCellularNotificationKey = null
+      CallerIdOverlayManager.onCallEnded(applicationContext)
     }
   }
 }

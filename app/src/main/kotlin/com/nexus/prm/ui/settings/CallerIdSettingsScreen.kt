@@ -9,13 +9,16 @@ import android.provider.Settings as AndroidSettings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
@@ -68,6 +71,12 @@ internal fun CallerIdSettingsScreen(
       ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED,
     )
   }
+  var hasPhoneStatePermission by remember {
+    mutableStateOf(
+      ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED,
+    )
+  }
+  var dismissDelaySeconds by remember { mutableStateOf(CallerIdPreferences.getDismissDelaySeconds(context)) }
   var hasOverlayPermission by remember {
     mutableStateOf(AndroidSettings.canDrawOverlays(context))
   }
@@ -80,6 +89,9 @@ internal fun CallerIdSettingsScreen(
     notificationListenerEnabled = CallerIdPreferences.isNotificationListenerEnabled(context)
     hasContactsPermission =
       ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
+    hasPhoneStatePermission =
+      ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
+    dismissDelaySeconds = CallerIdPreferences.getDismissDelaySeconds(context)
     hasOverlayPermission = AndroidSettings.canDrawOverlays(context)
     placementSummary = CallerIdPlacementPreferences.formatSummary(context)
   }
@@ -112,6 +124,16 @@ internal fun CallerIdSettingsScreen(
     contract = ActivityResultContracts.RequestPermission(),
   ) { granted ->
     hasContactsPermission = granted
+  }
+
+  val phoneStatePermissionLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.RequestPermission(),
+  ) { granted ->
+    hasPhoneStatePermission = granted
+    if (granted) {
+      errorMessage = null
+      statusMessage = "Auto-dismiss when call ends enabled."
+    }
   }
 
   val overlayPermissionLauncher = rememberLauncherForActivityResult(
@@ -259,6 +281,51 @@ internal fun CallerIdSettingsScreen(
             modifier = Modifier.fillMaxWidth(),
           ) {
             Text("Allow floating card over Phone screen")
+          }
+        }
+
+        if (hasPhoneStatePermission) {
+          Text(
+            text = "Phone permission granted: caller card persists through the call and auto-dismisses after the call ends.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.primary,
+          )
+        } else {
+          if (notificationListenerEnabled) {
+            Text(
+              text = "Notification access active: cellular and VoIP caller cards persist through the call and auto-dismiss when the call ends. Phone permission is optional.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.primary,
+            )
+          }
+          OutlinedButton(
+            onClick = { phoneStatePermissionLauncher.launch(Manifest.permission.READ_PHONE_STATE) },
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Text("Optional: Auto-dismiss via Phone permission")
+          }
+        }
+
+        Text(
+          text = "Dismiss delay after call ends (Cellular & VoIP)",
+          style = MaterialTheme.typography.labelLarge,
+          fontWeight = FontWeight.Medium,
+        )
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          CallerIdPreferences.DISMISS_DELAY_OPTIONS_SECONDS.forEach { sec ->
+            FilterChip(
+              selected = dismissDelaySeconds == sec,
+              onClick = {
+                dismissDelaySeconds = sec
+                CallerIdPreferences.setDismissDelaySeconds(context, sec)
+              },
+              label = { Text(if (sec == 0) "Immediately" else "${sec}s") },
+            )
           }
         }
       }

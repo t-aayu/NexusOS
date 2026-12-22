@@ -106,9 +106,10 @@ object CallerIdOverlayManager {
   private var currentView: View? = null
   private var autoDismissRunnable: Runnable? = null
   private var activeCallStateCallback: Any? = null
+  private var callEndPending = false
   private val unlockPending = AtomicBoolean(false)
 
-  fun showCallerCard(context: Context, profile: PersonProfile) {
+  fun showCallerCard(context: Context, profile: PersonProfile, isVoip: Boolean = false) {
     val appContext = context.applicationContext
     val name = profile.name.trim()
     if (name.isEmpty()) return
@@ -117,6 +118,7 @@ object CallerIdOverlayManager {
 
     mainHandler.post {
       dismiss(appContext)
+      callEndPending = false
       if (Settings.canDrawOverlays(appContext)) {
         val shown = showOverlayWindow(appContext, profile.id, name, subtitle, tags, isTestPreview = false)
         if (shown) {
@@ -129,8 +131,43 @@ object CallerIdOverlayManager {
         CallerIdPlacementPreferences.recordLastPresentationResult(appContext, "Notification fallback")
         showNotificationFallback(appContext, profile.id, name, subtitle)
       }
-      registerCallEndListener(appContext)
-      scheduleAutoDismiss(appContext)
+      if (!isVoip) {
+        val listening = registerCallEndListener(appContext)
+        if (!listening) {
+          scheduleAutoDismiss(appContext, AUTO_DISMISS_MS)
+        }
+      }
+    }
+  }
+
+  /**
+   * Cancels the 35s safety fallback timer when an active dialer call notification is observed
+   * via Notification Access, allowing the card to persist through the call without READ_PHONE_STATE.
+   */
+  fun onActiveCallNotificationObserved() {
+    mainHandler.post {
+      if (currentView != null && !callEndPending) {
+        autoDismissRunnable?.let { mainHandler.removeCallbacks(it) }
+        autoDismissRunnable = null
+      }
+    }
+  }
+
+  /**
+   * Called when an active cellular or VoIP call ends.
+   * Dismisses immediately if delay is 0s, or after the user-configured post-call delay.
+   */
+  fun onCallEnded(context: Context) {
+    val appContext = context.applicationContext
+    mainHandler.post {
+      if (currentView == null || callEndPending) return@post
+      callEndPending = true
+      val delaySec = CallerIdPreferences.getDismissDelaySeconds(appContext)
+      if (delaySec <= 0) {
+        dismiss(appContext)
+      } else {
+        scheduleAutoDismiss(appContext, delaySec * 1000L)
+      }
     }
   }
 
@@ -247,6 +284,7 @@ object CallerIdOverlayManager {
 
   fun dismiss(context: Context) {
     val appContext = context.applicationContext
+    callEndPending = false
     autoDismissRunnable?.let { mainHandler.removeCallbacks(it) }
     autoDismissRunnable = null
     unregisterCallEndListener(appContext)
@@ -565,22 +603,25 @@ object CallerIdOverlayManager {
     }
   }
 
-  private fun registerCallEndListener(context: Context) {
+  private fun registerCallEndListener(context: Context): Boolean {
     if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) !=
       PackageManager.PERMISSION_GRANTED
     ) {
-      return
+      return false
     }
-    val tm = context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager ?: return
-    runCatching {
-      var sawRinging = false
+    val tm = context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager ?: return false
+    return runCatching {
+      var sawCallActivity = false
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         val callback = object : TelephonyCallback(), TelephonyCallback.CallStateListener {
           override fun onCallStateChanged(state: Int) {
-            if (state == TelephonyManager.CALL_STATE_RINGING) {
-              sawRinging = true
-            } else if (sawRinging && (state == TelephonyManager.CALL_STATE_IDLE || state == TelephonyManager.CALL_STATE_OFFHOOK)) {
-              mainHandler.post { dismiss(context) }
+            when (state) {
+              TelephonyManager.CALL_STATE_RINGING,
+              TelephonyManager.CALL_STATE_OFFHOOK,
+              -> sawCallActivity = true
+              TelephonyManager.CALL_STATE_IDLE -> if (sawCallActivity) {
+                onCallEnded(context)
+              }
             }
           }
         }
@@ -591,10 +632,13 @@ object CallerIdOverlayManager {
         val listener = object : PhoneStateListener() {
           @Deprecated("Deprecated in Java")
           override fun onCallStateChanged(state: Int, phoneNumber: String?) {
-            if (state == TelephonyManager.CALL_STATE_RINGING) {
-              sawRinging = true
-            } else if (sawRinging && (state == TelephonyManager.CALL_STATE_IDLE || state == TelephonyManager.CALL_STATE_OFFHOOK)) {
-              mainHandler.post { dismiss(context) }
+            when (state) {
+              TelephonyManager.CALL_STATE_RINGING,
+              TelephonyManager.CALL_STATE_OFFHOOK,
+              -> sawCallActivity = true
+              TelephonyManager.CALL_STATE_IDLE -> if (sawCallActivity) {
+                onCallEnded(context)
+              }
             }
           }
         }
@@ -602,7 +646,8 @@ object CallerIdOverlayManager {
         tm.listen(listener, PhoneStateListener.LISTEN_CALL_STATE)
         activeCallStateCallback = listener
       }
-    }
+      true
+    }.getOrDefault(false)
   }
 
   private fun unregisterCallEndListener(context: Context) {
@@ -619,9 +664,10 @@ object CallerIdOverlayManager {
     }
   }
 
-  private fun scheduleAutoDismiss(context: Context) {
+  private fun scheduleAutoDismiss(context: Context, delayMs: Long = AUTO_DISMISS_MS) {
+    autoDismissRunnable?.let { mainHandler.removeCallbacks(it) }
     val runnable = Runnable { dismiss(context) }
     autoDismissRunnable = runnable
-    mainHandler.postDelayed(runnable, AUTO_DISMISS_MS)
+    mainHandler.postDelayed(runnable, delayMs)
   }
 }
