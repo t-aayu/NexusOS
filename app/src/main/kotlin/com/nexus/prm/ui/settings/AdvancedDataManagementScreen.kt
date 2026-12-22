@@ -69,6 +69,7 @@ internal fun AdvancedDataManagementScreen(
   val scope = rememberCoroutineScope()
   val optionalState by optionalFeatureStore.state.collectAsStateWithLifecycle()
   val profiles by repository.profiles.collectAsStateWithLifecycle()
+  val trashedProfiles by repository.trashedProfiles.collectAsStateWithLifecycle()
   val groups by repository.groups.collectAsStateWithLifecycle()
 
   if (!optionalState.advancedDataManagementEnabled) {
@@ -115,11 +116,14 @@ internal fun AdvancedDataManagementScreen(
     profiles.count { it.service.isBlank() && it.organisation.isBlank() && it.designation.isBlank() }
   }
 
-  val storageStats = remember(profiles) {
+  val storageStats = remember(profiles, trashedProfiles) {
     val dirFile = File(context.filesDir, "nexus_directory.enc")
     val photosDir = File(context.filesDir, "photos")
     val photoFiles = photosDir.listFiles()?.filter { it.isFile }.orEmpty()
-    val referenced = profiles.mapNotNull { it.photoFileName?.takeIf { n -> n.isNotBlank() } }.toSet()
+    val referenced = (
+      profiles.mapNotNull { it.photoFileName?.takeIf { n -> n.isNotBlank() } } +
+        trashedProfiles.mapNotNull { it.profile.photoFileName?.takeIf { n -> n.isNotBlank() } }
+      ).toSet()
     val orphaned = photoFiles.filter { it.name !in referenced }
     Triple(
       if (dirFile.exists()) dirFile.length() else 0L,
@@ -411,7 +415,10 @@ internal fun AdvancedDataManagementScreen(
             showOrphanedDialog = false
             scope.launch {
               val deleted = withContext(Dispatchers.IO) {
-                val liveRefs = repository.profiles.value.mapNotNull { it.photoFileName }.toSet()
+                val liveRefs = (
+                  repository.profiles.value.mapNotNull { it.photoFileName } +
+                    repository.trashedProfiles.value.mapNotNull { it.profile.photoFileName }
+                  ).toSet()
                 orphaned.count { file ->
                   // Re-verify right before deletion that it is genuinely unreferenced
                   file.name !in liveRefs && runCatching { file.delete() }.getOrDefault(false)

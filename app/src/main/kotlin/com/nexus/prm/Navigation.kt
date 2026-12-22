@@ -58,6 +58,7 @@ import com.nexus.prm.ui.settings.CsvToRosterCreatorScreen
 import com.nexus.prm.ui.settings.DeveloperDiagnosticsScreen
 import com.nexus.prm.ui.settings.OptionalFeaturesScreen
 import com.nexus.prm.ui.settings.OwnerCardScreen
+import com.nexus.prm.ui.settings.RecycleBinScreen
 import com.nexus.prm.ui.settings.RosterImportSettingsScreen
 import com.nexus.prm.ui.settings.SettingsScreen
 import com.nexus.prm.ui.settings.ValidateRosterScreen
@@ -207,15 +208,24 @@ fun MainNavigation(
           )
         }
         entry<Settings> {
+          val trashedProfiles by repository.trashedProfiles.collectAsStateWithLifecycle()
           SettingsScreen(
             onBack = { backStack.removeLastOrNull() },
             onOpenBackups = { backStack.add(BackupSettings) },
+            recycleBinCount = trashedProfiles.size,
+            onOpenRecycleBin = { backStack.add(RecycleBinRoute) },
             bulkExportEnabled = optionalFeatures.androidContactsBulkExportEnabled,
             onOpenExportToAndroidContacts = { backStack.add(AndroidContactsExportRoute(profileIds = null)) },
             onOpenOptionalFeatures = { backStack.add(OptionalFeaturesRoute) },
             onOpenAppearance = { backStack.add(AppearanceSettings) },
             onOpenCallerId = { backStack.add(CallerIdSettings) },
             onOpenOwnerCard = { backStack.add(OwnerCardRoute) },
+          )
+        }
+        entry<RecycleBinRoute> {
+          RecycleBinScreen(
+            repository = repository,
+            onBack = { backStack.removeLastOrNull() },
           )
         }
         entry<BackupSettings> {

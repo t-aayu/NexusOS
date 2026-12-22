@@ -807,8 +807,8 @@ fun PersonDetailScreen(
     if (showDeleteDialog) {
       AlertDialog(
         onDismissRequest = { showDeleteDialog = false },
-        title = { Text("Remove profile?") },
-        text = { Text("Remove ${profile.name} from your directory? This cannot be undone.") },
+        title = { Text("Move profile to Recycle Bin?") },
+        text = { Text("${profile.name} will be kept in the Recycle Bin for 1 year before permanent deletion.") },
         confirmButton = {
           TextButton(
             onClick = {
@@ -819,7 +819,7 @@ fun PersonDetailScreen(
               }
             },
           ) {
-            Text("Remove", color = MaterialTheme.colorScheme.error)
+            Text("Move to Bin", color = MaterialTheme.colorScheme.error)
           }
         },
         dismissButton = {

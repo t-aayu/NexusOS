@@ -65,3 +65,5 @@ import kotlinx.serialization.Serializable
 @Serializable data object CallerIdPlacementEditorRoute : NavKey
 
 @Serializable data object CallerIdTestSimulationRoute : NavKey
+
+@Serializable data object RecycleBinRoute : NavKey

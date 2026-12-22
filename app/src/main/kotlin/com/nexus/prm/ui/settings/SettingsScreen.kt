@@ -20,6 +20,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.outlined.Backup
 import androidx.compose.material.icons.outlined.ContactPage
 import androidx.compose.material.icons.outlined.Contacts
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Phone
 import androidx.compose.material.icons.outlined.Public
@@ -58,6 +59,8 @@ import com.nexus.prm.ui.theme.NexusFrostedStyle
 internal fun SettingsScreen(
   onBack: () -> Unit,
   onOpenBackups: () -> Unit,
+  recycleBinCount: Int = 0,
+  onOpenRecycleBin: () -> Unit = {},
   bulkExportEnabled: Boolean = false,
   onOpenExportToAndroidContacts: () -> Unit,
   onOpenOptionalFeatures: () -> Unit,
@@ -71,6 +74,16 @@ internal fun SettingsScreen(
 
   SettingsPage(title = "Settings", onBack = onBack) {
     SettingsLink("Backups", "Backup, restore, and CSV export", Icons.Outlined.Backup, onOpenBackups)
+    SettingsLink(
+      title = "Recycle Bin",
+      detail = if (recycleBinCount > 0) {
+        "$recycleBinCount deleted contact(s) · Kept for 1 year"
+      } else {
+        "Restore deleted contacts within 1 year"
+      },
+      icon = Icons.Outlined.DeleteOutline,
+      onClick = onOpenRecycleBin,
+    )
     if (bulkExportEnabled) {
       SettingsLink(
         "Export to Android Contacts",

@@ -23,12 +23,43 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 @Serializable
+data class TrashedProfile(
+  val profile: PersonProfile,
+  val deletedAtEpochMs: Long,
+  val expiresAtEpochMs: Long,
+  val groupIds: List<String> = emptyList(),
+) {
+  fun isExpired(nowEpochMs: Long): Boolean = nowEpochMs >= expiresAtEpochMs
+
+  fun remainingDays(nowEpochMs: Long): Int {
+    val remainingMs = (expiresAtEpochMs - nowEpochMs).coerceAtLeast(0L)
+    if (remainingMs == 0L) return 0
+    return ((remainingMs + RecycleBinRetention.MILLIS_PER_DAY - 1L) / RecycleBinRetention.MILLIS_PER_DAY).toInt()
+  }
+
+  fun remainingFraction(nowEpochMs: Long): Float {
+    val totalMs = (expiresAtEpochMs - deletedAtEpochMs).coerceAtLeast(1L)
+    val remainingMs = (expiresAtEpochMs - nowEpochMs).coerceIn(0L, totalMs)
+    return remainingMs.toFloat() / totalMs.toFloat()
+  }
+}
+
+object RecycleBinRetention {
+  const val RETENTION_DAYS = 365L
+  const val MILLIS_PER_DAY = 24L * 60L * 60L * 1000L
+  const val RETENTION_MILLIS = RETENTION_DAYS * MILLIS_PER_DAY
+
+  fun expiresAtFor(deletedAtEpochMs: Long): Long = deletedAtEpochMs + RETENTION_MILLIS
+}
+
+@Serializable
 data class DirectorySnapshot(
   val schemaVersion: Int = CURRENT_SCHEMA_VERSION,
   val profiles: List<PersonProfile> = emptyList(),
   val groups: List<ContactGroup> = emptyList(),
   val ownerCard: OwnerCard = OwnerCard(),
   val customCategories: List<String> = emptyList(),
+  val trashedProfiles: List<TrashedProfile> = emptyList(),
 ) {
   companion object {
     const val CURRENT_SCHEMA_VERSION = 3
@@ -43,6 +74,7 @@ data class BackupManifest(
   val groups: List<ContactGroup> = emptyList(),
   val ownerCard: OwnerCard = OwnerCard(),
   val customCategories: List<String> = emptyList(),
+  val trashedProfiles: List<TrashedProfile> = emptyList(),
 )
 
 data class BackupPreview(
@@ -52,10 +84,12 @@ data class BackupPreview(
   val photos: Map<String, ByteArray>,
   val createdAtEpochMs: Long,
   val customCategories: List<String> = emptyList(),
+  val trashedProfiles: List<TrashedProfile> = emptyList(),
 )
 
 interface DirectoryRepository {
   val profiles: StateFlow<List<PersonProfile>>
+  val trashedProfiles: StateFlow<List<TrashedProfile>>
   val groups: StateFlow<List<ContactGroup>>
   val ownerCard: StateFlow<OwnerCard>
   val customCategories: StateFlow<List<String>>
@@ -71,6 +105,10 @@ interface DirectoryRepository {
 
   suspend fun saveProfilesBatch(entries: List<PersonProfile>): List<PersonProfile>
   suspend fun deleteProfile(id: String)
+  suspend fun restoreProfile(id: String): PersonProfile?
+  suspend fun permanentlyDeleteTrashedProfile(id: String)
+  suspend fun emptyRecycleBin(): Int
+  suspend fun purgeExpiredRecycleBin(): Int
   suspend fun toggleFavourite(id: String)
 
   suspend fun addOrUpdatePosting(profileId: String, entry: PostingEntry)
@@ -105,6 +143,7 @@ class LocalDirectoryRepository(
   private val filesDir: File,
   private val crypto: LocalStorageCrypto,
   private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+  private val clock: () -> Long = { System.currentTimeMillis() },
 ) : DirectoryRepository {
 
   private val json = Json {
@@ -146,12 +185,18 @@ class LocalDirectoryRepository(
     val groups: List<ContactGroup>,
     val ownerCard: OwnerCard,
     val customCategories: List<String>,
+    val trashedProfiles: List<TrashedProfile>,
     val photos: Map<String, ByteArray>,
   )
 
   private val initialSnapshot = loadInitialSnapshot()
   private val _profiles = MutableStateFlow(initialSnapshot.profiles.map { it.withSyncedPostings() })
   override val profiles: StateFlow<List<PersonProfile>> = _profiles.asStateFlow()
+
+  private val _trashedProfiles = MutableStateFlow(
+    initialSnapshot.trashedProfiles.map { it.copy(profile = it.profile.withSyncedPostings()) },
+  )
+  override val trashedProfiles: StateFlow<List<TrashedProfile>> = _trashedProfiles.asStateFlow()
 
   private val _groups = MutableStateFlow(initialSnapshot.groups)
   override val groups: StateFlow<List<ContactGroup>> = _groups.asStateFlow()
@@ -172,17 +217,31 @@ class LocalDirectoryRepository(
     val decrypted = crypto.decrypt(encrypted)
     val raw = json.decodeFromString<DirectorySnapshot>(decrypted.decodeToString())
     val migratedProfiles = raw.profiles.map { it.migrateLegacyTrainingFieldsToOtherDetails() }
-    if (migratedProfiles != raw.profiles) {
+    val now = clock()
+    val migratedTrashed = raw.trashedProfiles.map {
+      it.copy(profile = it.profile.migrateLegacyTrainingFieldsToOtherDetails())
+    }
+    val (expiredTrashed, activeTrashed) = migratedTrashed.partition { it.isExpired(now) }
+    val changed = migratedProfiles != raw.profiles ||
+      migratedTrashed != raw.trashedProfiles ||
+      expiredTrashed.isNotEmpty()
+    if (changed) {
       runCatching {
         persistSnapshot(
           profiles = migratedProfiles,
           groups = raw.groups,
           ownerCard = raw.ownerCard,
           customCategories = raw.customCategories,
+          trashedProfiles = activeTrashed,
         )
+        for (expired in expiredTrashed) {
+          expired.profile.photoFileName?.let { photo ->
+            deletePhotoIfUnreferenced(photo, migratedProfiles, activeTrashed)
+          }
+        }
       }
     }
-    return raw.copy(profiles = migratedProfiles)
+    return raw.copy(profiles = migratedProfiles, trashedProfiles = activeTrashed)
   }
 
   override suspend fun addCustomCategory(label: String): String = withContext(ioDispatcher) {
@@ -432,14 +491,97 @@ class LocalDirectoryRepository(
   override suspend fun deleteProfile(id: String): Unit = withContext(ioDispatcher) {
     mutex.withLock {
       val target = _profiles.value.firstOrNull { it.id == id } ?: return@withLock
+      val now = clock()
+      val memberGroupIds = _groups.value.filter { id in it.memberIds }.map { it.id }
+      val trashedEntry = TrashedProfile(
+        profile = target,
+        deletedAtEpochMs = now,
+        expiresAtEpochMs = RecycleBinRetention.expiresAtFor(now),
+        groupIds = memberGroupIds,
+      )
       val updatedList = _profiles.value.filterNot { it.id == id }
       val updatedGroups = _groups.value.map { group ->
         if (id in group.memberIds) group.copy(memberIds = group.memberIds.filterNot { it == id }) else group
       }
-      persistSnapshot(updatedList, updatedGroups, _ownerCard.value)
+      val updatedTrashed = listOf(trashedEntry) + _trashedProfiles.value.filterNot { it.profile.id == id }
+      persistSnapshot(updatedList, updatedGroups, _ownerCard.value, trashedProfiles = updatedTrashed)
       _profiles.value = updatedList
       _groups.value = updatedGroups
-      target.photoFileName?.let(::deletePhotoFile)
+      _trashedProfiles.value = updatedTrashed
+    }
+  }
+
+  override suspend fun restoreProfile(id: String): PersonProfile? = withContext(ioDispatcher) {
+    mutex.withLock {
+      val trashed = _trashedProfiles.value.firstOrNull { it.profile.id == id } ?: return@withLock null
+      val now = clock()
+      val restored = trashed.profile.copy(updatedAtEpochMs = now).withSyncedPostings()
+      val updatedProfiles = if (_profiles.value.any { it.id == id }) {
+        _profiles.value.map { if (it.id == id) restored else it }
+      } else {
+        _profiles.value + restored
+      }
+      val groupIdSet = trashed.groupIds.toSet()
+      val updatedGroups = _groups.value.map { group ->
+        if (group.id in groupIdSet && id !in group.memberIds) {
+          group.copy(memberIds = group.memberIds + id)
+        } else {
+          group
+        }
+      }
+      val updatedCategories = DirectorySearch.normalizeCategoryList(
+        _customCategories.value + listOfNotNull(restored.customCategory),
+      )
+      val updatedTrashed = _trashedProfiles.value.filterNot { it.profile.id == id }
+      persistSnapshot(updatedProfiles, updatedGroups, _ownerCard.value, updatedCategories, updatedTrashed)
+      _profiles.value = updatedProfiles
+      _groups.value = updatedGroups
+      _customCategories.value = updatedCategories
+      _trashedProfiles.value = updatedTrashed
+      restored
+    }
+  }
+
+  override suspend fun permanentlyDeleteTrashedProfile(id: String): Unit = withContext(ioDispatcher) {
+    mutex.withLock {
+      val target = _trashedProfiles.value.firstOrNull { it.profile.id == id } ?: return@withLock
+      val updatedTrashed = _trashedProfiles.value.filterNot { it.profile.id == id }
+      persistSnapshot(_profiles.value, _groups.value, _ownerCard.value, trashedProfiles = updatedTrashed)
+      _trashedProfiles.value = updatedTrashed
+      target.profile.photoFileName?.let { photo ->
+        deletePhotoIfUnreferenced(photo, _profiles.value, updatedTrashed)
+      }
+    }
+  }
+
+  override suspend fun emptyRecycleBin(): Int = withContext(ioDispatcher) {
+    mutex.withLock {
+      val currentTrashed = _trashedProfiles.value
+      if (currentTrashed.isEmpty()) return@withLock 0
+      persistSnapshot(_profiles.value, _groups.value, _ownerCard.value, trashedProfiles = emptyList())
+      _trashedProfiles.value = emptyList()
+      for (item in currentTrashed) {
+        item.profile.photoFileName?.let { photo ->
+          deletePhotoIfUnreferenced(photo, _profiles.value, emptyList())
+        }
+      }
+      currentTrashed.size
+    }
+  }
+
+  override suspend fun purgeExpiredRecycleBin(): Int = withContext(ioDispatcher) {
+    mutex.withLock {
+      val now = clock()
+      val (expired, kept) = _trashedProfiles.value.partition { it.isExpired(now) }
+      if (expired.isEmpty()) return@withLock 0
+      persistSnapshot(_profiles.value, _groups.value, _ownerCard.value, trashedProfiles = kept)
+      _trashedProfiles.value = kept
+      for (item in expired) {
+        item.profile.photoFileName?.let { photo ->
+          deletePhotoIfUnreferenced(photo, _profiles.value, kept)
+        }
+      }
+      expired.size
     }
   }
 
@@ -540,8 +682,9 @@ class LocalDirectoryRepository(
   override suspend fun exportBackup(password: String): ByteArray = withContext(ioDispatcher) {
     val snapshot = mutex.withLock {
       val currentProfiles = _profiles.value
+      val currentTrashed = _trashedProfiles.value
       val capturedPhotos = linkedMapOf<String, ByteArray>()
-      for (profile in currentProfiles) {
+      for (profile in currentProfiles + currentTrashed.map { it.profile }) {
         val photoName = profile.photoFileName ?: continue
         if (photoName in capturedPhotos) continue
         val file = safePhotoFile(photoName)
@@ -562,6 +705,7 @@ class LocalDirectoryRepository(
         groups = _groups.value,
         ownerCard = _ownerCard.value,
         customCategories = _customCategories.value,
+        trashedProfiles = currentTrashed,
         photos = capturedPhotos,
       )
     }
@@ -573,6 +717,7 @@ class LocalDirectoryRepository(
       groups = snapshot.groups,
       ownerCard = snapshot.ownerCard,
       customCategories = snapshot.customCategories,
+      trashedProfiles = snapshot.trashedProfiles,
     )
     val zipBytes = ByteArrayOutputStream().use { baos ->
       ZipOutputStream(baos).use { zip ->
@@ -645,7 +790,7 @@ class LocalDirectoryRepository(
       require(manifest.schemaVersion in 1..DirectorySnapshot.CURRENT_SCHEMA_VERSION) {
         "Unsupported backup schema version: ${manifest.schemaVersion}"
       }
-      for (profile in manifest.profiles) {
+      for (profile in manifest.profiles + manifest.trashedProfiles.map { it.profile }) {
         require(profile.name.isNotBlank()) { "Backup contains an invalid profile with blank name" }
         val photoName = profile.photoFileName
         if (photoName != null) {
@@ -670,43 +815,57 @@ class LocalDirectoryRepository(
         customCategories = DirectorySearch.normalizeCategoryList(
           manifest.customCategories + manifest.profiles.mapNotNull { it.customCategory },
         ),
+        trashedProfiles = manifest.trashedProfiles.map {
+          it.copy(profile = it.profile.migrateLegacyTrainingFieldsToOtherDetails().withSyncedPostings())
+        },
       )
     }
 
   override suspend fun applyBackup(preview: BackupPreview): Unit = withContext(ioDispatcher) {
     mutex.withLock {
-      val oldPhotos = _profiles.value.mapNotNull { it.photoFileName }.toSet()
+      val oldPhotos = (
+        _profiles.value.mapNotNull { it.photoFileName } +
+          _trashedProfiles.value.mapNotNull { it.profile.photoFileName }
+        ).toSet()
       val stagedByIncomingName = linkedMapOf<String, String>()
       val stagedFiles = mutableListOf<String>()
 
       try {
-        val candidateProfiles = preview.profiles.map { raw ->
-          val synced = raw.withSyncedPostings()
-          val incomingPhoto = synced.photoFileName
-          if (incomingPhoto == null) {
-            synced
-          } else {
-            val freshName = stagedByIncomingName[incomingPhoto] ?: run {
-              val bytes = preview.photos[incomingPhoto]
-                ?: throw IllegalStateException("Missing photo bytes for $incomingPhoto")
-              val generated = "${UUID.randomUUID()}.jpg"
-              writeEncryptedPhoto(generated, bytes)
-              stagedFiles += generated
-              stagedByIncomingName[incomingPhoto] = generated
-              generated
-            }
-            synced.copy(photoFileName = freshName)
+        fun stagePhotoIfNeeded(profile: PersonProfile): PersonProfile {
+          val synced = profile.withSyncedPostings()
+          val incomingPhoto = synced.photoFileName ?: return synced
+          val freshName = stagedByIncomingName[incomingPhoto] ?: run {
+            val bytes = preview.photos[incomingPhoto]
+              ?: throw IllegalStateException("Missing photo bytes for $incomingPhoto")
+            val generated = "${UUID.randomUUID()}.jpg"
+            writeEncryptedPhoto(generated, bytes)
+            stagedFiles += generated
+            stagedByIncomingName[incomingPhoto] = generated
+            generated
           }
+          return synced.copy(photoFileName = freshName)
+        }
+
+        val candidateProfiles = preview.profiles.map(::stagePhotoIfNeeded)
+        val candidateTrashed = preview.trashedProfiles.map {
+          it.copy(profile = stagePhotoIfNeeded(it.profile))
         }
 
         val restoredCategories = DirectorySearch.normalizeCategoryList(
           preview.customCategories + candidateProfiles.mapNotNull { it.customCategory },
         )
-        persistSnapshot(candidateProfiles, preview.groups, preview.ownerCard, restoredCategories)
+        persistSnapshot(
+          profiles = candidateProfiles,
+          groups = preview.groups,
+          ownerCard = preview.ownerCard,
+          customCategories = restoredCategories,
+          trashedProfiles = candidateTrashed,
+        )
         _profiles.value = candidateProfiles
         _groups.value = preview.groups
         _ownerCard.value = preview.ownerCard
         _customCategories.value = restoredCategories
+        _trashedProfiles.value = candidateTrashed
 
         for (obsolete in oldPhotos) {
           deletePhotoFile(obsolete)
@@ -797,6 +956,7 @@ class LocalDirectoryRepository(
         groups = _groups.value,
         ownerCard = _ownerCard.value,
         customCategories = _customCategories.value,
+        trashedProfiles = _trashedProfiles.value,
         photos = capturedPhotos,
       )
     }
@@ -809,6 +969,7 @@ class LocalDirectoryRepository(
       groups = snapshot.groups,
       ownerCard = snapshot.ownerCard,
       customCategories = snapshot.customCategories,
+      trashedProfiles = snapshot.trashedProfiles,
     )
     val zipBytes = ByteArrayOutputStream().use { baos ->
       ZipOutputStream(baos).use { zip ->
@@ -1016,6 +1177,7 @@ class LocalDirectoryRepository(
     groups: List<ContactGroup>,
     ownerCard: OwnerCard,
     customCategories: List<String> = _customCategories.value,
+    trashedProfiles: List<TrashedProfile> = _trashedProfiles.value,
   ) {
     beforeSnapshotPersistHook?.invoke()
     if (!filesDir.exists()) filesDir.mkdirs()
@@ -1025,6 +1187,7 @@ class LocalDirectoryRepository(
       groups = groups,
       ownerCard = ownerCard,
       customCategories = customCategories,
+      trashedProfiles = trashedProfiles,
     )
     val encrypted = crypto.encrypt(json.encodeToString(snapshot).encodeToByteArray())
     val tmpFile = File(filesDir, "nexus_directory.enc.tmp")
@@ -1063,6 +1226,18 @@ class LocalDirectoryRepository(
     } catch (t: Throwable) {
       runCatching { tmp.delete() }
       throw t
+    }
+  }
+
+  private fun deletePhotoIfUnreferenced(
+    photoFileName: String,
+    activeProfiles: List<PersonProfile>,
+    trashedProfiles: List<TrashedProfile>,
+  ) {
+    val stillReferenced = activeProfiles.any { it.photoFileName == photoFileName } ||
+      trashedProfiles.any { it.profile.photoFileName == photoFileName }
+    if (!stillReferenced) {
+      deletePhotoFile(photoFileName)
     }
   }
 

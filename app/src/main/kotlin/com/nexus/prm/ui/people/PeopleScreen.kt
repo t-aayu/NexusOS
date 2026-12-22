@@ -456,15 +456,15 @@ fun PeopleScreen(
   pendingDeleteProfile?.let { target ->
     AlertDialog(
       onDismissRequest = { pendingDeleteProfile = null },
-      title = { Text("Delete ${target.name}?") },
-      text = { Text("This removes ${target.name} from Nexus.") },
+      title = { Text("Move ${target.name} to Recycle Bin?") },
+      text = { Text("${target.name} will be kept in the Recycle Bin for 1 year before permanent deletion.") },
       confirmButton = {
         Button(
           onClick = {
             pendingDeleteProfile = null
             viewModel.deleteProfile(target.id)
           },
-        ) { Text("Delete") }
+        ) { Text("Move to Bin") }
       },
       dismissButton = {
         TextButton(onClick = { pendingDeleteProfile = null }) { Text("Cancel") }
